@@ -6,11 +6,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.routes import router as v1_router
 from app.core.config import settings
 from app.core.database import init_db
+from app.core.seed import seed_default_trust_and_admin
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await init_db()
+    await seed_default_trust_and_admin()
     yield
 
 

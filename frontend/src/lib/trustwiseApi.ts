@@ -1,3 +1,6 @@
+export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8002/api/v1").replace(/\/$/, "");
+export const PEER_BASE = (process.env.NEXT_PUBLIC_PEER_URL || "http://127.0.0.1:8765").replace(/\/$/, "");
+
 export interface Trust {
   id: string;
   code: string;
@@ -7,6 +10,49 @@ export interface Trust {
   section_80g_number?: string | null;
   fcra_number?: string | null;
   created_at: string;
+}
+
+export type UserRole = "TRUST_ADMIN" | "TRUSTEE" | "ACCOUNTANT" | "AUDITOR" | "STAFF";
+
+export interface TrustUser {
+  id: string;
+  trust_id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AuthSession {
+  token: string;
+  user: TrustUser;
+  trust: Trust;
+}
+
+export interface AuditLog {
+  id: string;
+  trust_id: string;
+  actor_user_id?: string | null;
+  actor_name: string;
+  actor_role: string;
+  action: string;
+  entity_type: string;
+  entity_id?: string | null;
+  details: string;
+  created_at: string;
+}
+
+export interface DashboardSummary {
+  documents_count: number;
+  bills_count: number;
+  pending_bills_count: number;
+  pending_bills_amount: number;
+  inventory_count: number;
+  low_stock_count: number;
+  online_peers_count: number;
+  users_count: number;
+  recent_logs: AuditLog[];
 }
 
 export interface PeerNode {
@@ -53,63 +99,14 @@ export interface TransferTokenResponse {
   online_peer_urls: string[];
 }
 
-export interface LocalPeerStatus {
-  node_name: string;
+export interface ComplianceRecord {
+  id: string;
   trust_id: string;
-  lan_ip: string;
-  port: number;
-  vault_dir: string;
-  stored_hashes: string[];
-  discovered_lan_peers: number;
-}
-
-export async function fetchTrusts(apiBase: string): Promise<Trust[]> {
-  const res = await fetch(`${apiBase}/trusts`);
-  if (!res.ok) throw new Error(`Failed to fetch trusts (${res.status})`);
-  return res.json();
-}
-
-export async function createTrust(apiBase: string, code: string, name: string): Promise<Trust> {
-  const res = await fetch(`${apiBase}/trusts`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code, name }),
-  });
-  if (!res.ok) throw new Error(`Failed to create trust (${res.status})`);
-  return res.json();
-}
-
-export async function fetchPeers(apiBase: string, trustId: string): Promise<PeerNode[]> {
-  const res = await fetch(`${apiBase}/peers?trust_id=${encodeURIComponent(trustId)}`);
-  if (!res.ok) throw new Error(`Failed to fetch peers (${res.status})`);
-  return res.json();
-}
-
-export async function fetchDocuments(apiBase: string, trustId: string): Promise<DocumentManifest[]> {
-  const res = await fetch(`${apiBase}/documents?trust_id=${encodeURIComponent(trustId)}`);
-  if (!res.ok) throw new Error(`Failed to fetch documents (${res.status})`);
-  return res.json();
-}
-
-export async function registerLocalPeer(apiBase: string, peerBase: string, trustId: string): Promise<PeerNode> {
-  const stRes = await fetch(`${peerBase}/local/status`);
-  if (!stRes.ok) throw new Error("Local Peer Agent unreachable");
-  const st: LocalPeerStatus = await stRes.json();
-
-  const hbRes = await fetch(`${apiBase}/peers/heartbeat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      trust_id: trustId,
-      node_name: st.node_name,
-      hostname: st.node_name,
-      lan_ip: st.lan_ip,
-      port: st.port,
-      available_hashes: st.stored_hashes,
-    }),
-  });
-  if (!hbRes.ok) throw new Error(`Peer registration failed (${hbRes.status})`);
-  return hbRes.json();
+  fiscal_year: string;
+  filing_type: string;
+  status: string;
+  notes?: string | null;
+  created_at: string;
 }
 
 export interface InventoryItem {
@@ -138,7 +135,6 @@ export interface ReorderSolveResponse {
   superwiser_synced: boolean;
   result: {
     reorder_alerts: ReorderAlert[];
-    [key: string]: unknown;
   };
 }
 
@@ -148,7 +144,7 @@ export interface TrustBill {
   bill_number: string;
   vendor_name: string;
   description: string;
-  status: string;
+  status: "PENDING" | "APPROVED" | "PAID";
   subtotal_amount: number;
   total_gst_amount: number;
   tds_amount: number;
@@ -159,57 +155,220 @@ export interface TrustBill {
   created_at: string;
 }
 
-export async function requestTransferToken(apiBase: string, documentId: string): Promise<TransferTokenResponse> {
-  const res = await fetch(`${apiBase}/documents/${encodeURIComponent(documentId)}/transfer-token`, {
+function authHeaders(token: string, extra?: Record<string, string>): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    ...(extra ?? {}),
+  };
+}
+
+async function parseError(res: Response, fallback: string): Promise<Error> {
+  try {
+    const body = await res.json();
+    if (body?.detail) return new Error(String(body.detail));
+  } catch {
+    // ignore
+  }
+  return new Error(`${fallback} (${res.status})`);
+}
+
+export async function login(trustCode: string, email: string, password: string): Promise<AuthSession> {
+  const res = await fetch(`${API_BASE}/auth/login`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ trust_code: trustCode, email, password }),
   });
-  if (!res.ok) throw new Error(`Failed to issue transfer token (${res.status})`);
+  if (!res.ok) throw await parseError(res, "Sign in failed");
   return res.json();
 }
 
-export async function fetchInventory(apiBase: string, trustId: string): Promise<InventoryItem[]> {
-  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/inventory`);
-  if (!res.ok) throw new Error(`Failed to fetch inventory (${res.status})`);
+export async function fetchMe(token: string): Promise<AuthSession> {
+  const res = await fetch(`${API_BASE}/auth/me`, { headers: authHeaders(token) });
+  if (!res.ok) throw await parseError(res, "Session expired");
+  return res.json();
+}
+
+export async function logout(token: string): Promise<void> {
+  await fetch(`${API_BASE}/auth/logout`, { method: "POST", headers: authHeaders(token) }).catch(() => undefined);
+}
+
+export async function fetchDashboardSummary(token: string): Promise<DashboardSummary> {
+  const res = await fetch(`${API_BASE}/dashboard/summary`, { headers: authHeaders(token) });
+  if (!res.ok) throw await parseError(res, "Failed to load dashboard");
+  return res.json();
+}
+
+export async function fetchUsers(token: string): Promise<TrustUser[]> {
+  const res = await fetch(`${API_BASE}/users`, { headers: authHeaders(token) });
+  if (!res.ok) throw await parseError(res, "Failed to load users");
+  return res.json();
+}
+
+export async function createUser(
+  token: string,
+  payload: { full_name: string; email: string; password: string; role: UserRole }
+): Promise<TrustUser> {
+  const res = await fetch(`${API_BASE}/users`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await parseError(res, "Failed to create user");
+  return res.json();
+}
+
+export async function toggleUserStatus(token: string, userId: string): Promise<TrustUser> {
+  const res = await fetch(`${API_BASE}/users/${encodeURIComponent(userId)}/toggle`, {
+    method: "PATCH",
+    headers: authHeaders(token),
+  });
+  if (!res.ok) throw await parseError(res, "Failed to update user");
+  return res.json();
+}
+
+export async function fetchAuditLogs(token: string, actorUserId?: string): Promise<AuditLog[]> {
+  const params = actorUserId ? `?actor_user_id=${encodeURIComponent(actorUserId)}` : "";
+  const res = await fetch(`${API_BASE}/audit-logs${params}`, { headers: authHeaders(token) });
+  if (!res.ok) throw await parseError(res, "Failed to load activity log");
+  return res.json();
+}
+
+export async function fetchPeers(trustId: string): Promise<PeerNode[]> {
+  const res = await fetch(`${API_BASE}/peers?trust_id=${encodeURIComponent(trustId)}`);
+  if (!res.ok) throw await parseError(res, "Failed to load workstations");
+  return res.json();
+}
+
+export async function ensureLocalPeerRegistered(trustId: string): Promise<PeerNode> {
+  const stRes = await fetch(`${PEER_BASE}/local/status`);
+  if (!stRes.ok) throw new Error("Local workstation file agent is not running on port 8765");
+  const st = await stRes.json();
+  const hbRes = await fetch(`${API_BASE}/peers/heartbeat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      trust_id: trustId,
+      node_name: st.node_name,
+      hostname: st.node_name,
+      lan_ip: st.lan_ip,
+      port: st.port,
+      available_hashes: st.stored_hashes,
+    }),
+  });
+  if (!hbRes.ok) throw await parseError(hbRes, "Failed to register workstation");
+  return hbRes.json();
+}
+
+export async function uploadDocumentLocally(
+  token: string,
+  trustId: string,
+  uploadedBy: string,
+  file: File,
+  title: string,
+  category: string
+): Promise<void> {
+  const peer = await ensureLocalPeerRegistered(trustId);
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("title", title || file.name);
+  fd.append("category", category);
+  fd.append("uploaded_by", uploadedBy);
+  fd.append("trust_id", trustId);
+  fd.append("peer_node_id", peer.id);
+
+  const upRes = await fetch(`${PEER_BASE}/local/upload`, { method: "POST", body: fd });
+  if (!upRes.ok) throw await parseError(upRes, "Local upload failed");
+  const upData = await upRes.json();
+
+  // Also ensure audit trail attributes the upload to the logged-in user
+  await fetch(`${API_BASE}/documents`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      trust_id: trustId,
+      title: title || file.name,
+      category,
+      original_filename: file.name,
+      mime_type: file.type || "application/octet-stream",
+      file_size: upData.file_size,
+      sha256_hash: upData.sha256_hash,
+      uploaded_by: uploadedBy,
+      peer_node_id: peer.id,
+      local_path_hint: upData.local_path,
+    }),
+  });
+}
+
+export async function fetchDocuments(trustId: string): Promise<DocumentManifest[]> {
+  const res = await fetch(`${API_BASE}/documents?trust_id=${encodeURIComponent(trustId)}`);
+  if (!res.ok) throw await parseError(res, "Failed to load documents");
+  return res.json();
+}
+
+export async function requestTransferToken(documentId: string): Promise<TransferTokenResponse> {
+  const res = await fetch(`${API_BASE}/documents/${encodeURIComponent(documentId)}/transfer-token`, {
+    method: "POST",
+  });
+  if (!res.ok) throw await parseError(res, "Failed to prepare download");
+  return res.json();
+}
+
+export async function fetchCompliance(trustId: string): Promise<ComplianceRecord[]> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/compliance`);
+  if (!res.ok) throw await parseError(res, "Failed to load compliance records");
+  return res.json();
+}
+
+export async function createCompliance(
+  token: string,
+  trustId: string,
+  payload: { fiscal_year: string; filing_type: string; status: string; notes?: string }
+): Promise<ComplianceRecord> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/compliance`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await parseError(res, "Failed to save compliance record");
+  return res.json();
+}
+
+export async function fetchInventory(trustId: string): Promise<InventoryItem[]> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/inventory`);
+  if (!res.ok) throw await parseError(res, "Failed to load inventory");
   return res.json();
 }
 
 export async function upsertInventoryItem(
-  apiBase: string,
+  token: string,
   trustId: string,
-  item: {
-    sku: string;
-    name: string;
-    category: string;
-    current_stock: number;
-    min_reorder_level: number;
-    unit_cost: number;
-  }
+  item: { sku: string; name: string; category: string; current_stock: number; min_reorder_level: number; unit_cost: number }
 ): Promise<InventoryItem> {
-  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/inventory`, {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/inventory`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
     body: JSON.stringify(item),
   });
-  if (!res.ok) throw new Error(`Failed to save inventory item (${res.status})`);
+  if (!res.ok) throw await parseError(res, "Failed to save inventory item");
   return res.json();
 }
 
-export async function solveInventoryReorder(apiBase: string, trustId: string): Promise<ReorderSolveResponse> {
-  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/inventory/solve-reorder`, {
+export async function solveInventoryReorder(trustId: string): Promise<ReorderSolveResponse> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/inventory/solve-reorder`, {
     method: "POST",
   });
-  if (!res.ok) throw new Error(`Failed to solve reorder (${res.status})`);
+  if (!res.ok) throw await parseError(res, "Failed to check stock levels");
   return res.json();
 }
 
-export async function fetchBills(apiBase: string, trustId: string): Promise<TrustBill[]> {
-  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/bills`);
-  if (!res.ok) throw new Error(`Failed to fetch bills (${res.status})`);
+export async function fetchBills(trustId: string): Promise<TrustBill[]> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/bills`);
+  if (!res.ok) throw await parseError(res, "Failed to load bills");
   return res.json();
 }
 
 export async function createTrustBill(
-  apiBase: string,
+  token: string,
   trustId: string,
   bill: {
     vendor_name: string;
@@ -220,26 +379,25 @@ export async function createTrustBill(
     tds_rate_percent: number;
   }
 ): Promise<TrustBill> {
-  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/bills`, {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/bills`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
     body: JSON.stringify(bill),
   });
-  if (!res.ok) throw new Error(`Failed to create bill (${res.status})`);
+  if (!res.ok) throw await parseError(res, "Failed to create bill");
   return res.json();
 }
 
 export async function updateBillStatus(
-  apiBase: string,
+  token: string,
   billId: string,
   status: "PENDING" | "APPROVED" | "PAID"
 ): Promise<TrustBill> {
-  const res = await fetch(`${apiBase}/bills/${encodeURIComponent(billId)}/status`, {
+  const res = await fetch(`${API_BASE}/bills/${encodeURIComponent(billId)}/status`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
     body: JSON.stringify({ status }),
   });
-  if (!res.ok) throw new Error(`Failed to update bill status (${res.status})`);
+  if (!res.ok) throw await parseError(res, "Failed to update bill status");
   return res.json();
 }
-

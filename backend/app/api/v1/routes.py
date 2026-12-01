@@ -1,14 +1,24 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.auth import (
+    create_session,
+    get_current_user,
+    get_optional_user,
+    hash_password,
+    record_audit_log,
+    require_admin,
+    verify_password,
+)
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import create_peer_transfer_token
 from app.models.trust import (
+    AuditLog,
     ComplianceRecord,
     DocumentManifest,
     DocumentReplica,
@@ -16,15 +26,21 @@ from app.models.trust import (
     PeerNode,
     Trust,
     TrustBill,
+    TrustSession,
+    TrustUser,
     utcnow,
 )
 from app.schemas.trust import (
+    AuditLogOut,
     ComplianceCreate,
     ComplianceOut,
+    DashboardSummaryOut,
     DocumentManifestCreate,
     DocumentManifestOut,
     InventoryItemCreate,
     InventoryItemOut,
+    LoginRequest,
+    LoginResponse,
     PeerHeartbeatIn,
     PeerNodeOut,
     ReorderSolveOut,
@@ -36,6 +52,8 @@ from app.schemas.trust import (
     TrustBillStatusUpdate,
     TrustCreate,
     TrustOut,
+    TrustUserCreate,
+    TrustUserOut,
 )
 from app.services.superwiser_client import (
     compute_bill_via_superwiser,
@@ -100,7 +118,197 @@ def _serialize_document(doc: DocumentManifest) -> DocumentManifestOut:
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "trustwise-api", "storage_mode": "zero-cloud-local-wifi-mesh"}
+    return {"status": "ok", "service": "trustwise-api"}
+
+
+@router.post("/auth/login", response_model=LoginResponse)
+async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> LoginResponse:
+    trust = await db.scalar(select(Trust).where(Trust.code == payload.trust_code.strip()))
+    if not trust:
+        raise HTTPException(status_code=401, detail="Invalid Trust code, email, or password")
+
+    user = await db.scalar(
+        select(TrustUser).where(TrustUser.trust_id == trust.id, TrustUser.email == payload.email.strip().lower())
+    )
+    if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid Trust code, email, or password")
+
+    session = await create_session(db, user)
+    await record_audit_log(
+        db=db,
+        trust_id=trust.id,
+        actor=user,
+        action="USER_LOGIN",
+        entity_type="Session",
+        entity_id=user.id,
+        details=f"{user.full_name} ({user.role}) signed in",
+    )
+    await db.commit()
+    return LoginResponse(token=session.token, user=TrustUserOut.model_validate(user), trust=TrustOut.model_validate(trust))
+
+
+@router.get("/auth/me", response_model=LoginResponse)
+async def auth_me(
+    authorization: str | None = Header(default=None),
+    user: TrustUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> LoginResponse:
+    trust = await db.get(Trust, user.trust_id)
+    assert trust is not None
+    token = (authorization or "").replace("Bearer ", "").replace("bearer ", "").strip()
+    return LoginResponse(token=token, user=TrustUserOut.model_validate(user), trust=TrustOut.model_validate(trust))
+
+
+@router.post("/auth/logout")
+async def auth_logout(
+    authorization: str | None = Header(default=None),
+    user: TrustUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    token = (authorization or "").replace("Bearer ", "").replace("bearer ", "").strip()
+    sess = await db.get(TrustSession, token)
+    if sess:
+        await db.delete(sess)
+    await record_audit_log(
+        db=db,
+        trust_id=user.trust_id,
+        actor=user,
+        action="USER_LOGOUT",
+        entity_type="Session",
+        entity_id=user.id,
+        details=f"{user.full_name} signed out",
+    )
+    await db.commit()
+    return {"status": "logged_out"}
+
+
+@router.get("/users", response_model=list[TrustUserOut])
+async def list_trust_users(
+    current_user: TrustUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[TrustUser]:
+    users = (
+        await db.scalars(
+            select(TrustUser).where(TrustUser.trust_id == current_user.trust_id).order_by(TrustUser.created_at.desc())
+        )
+    ).all()
+    return list(users)
+
+
+@router.post("/users", response_model=TrustUserOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_user(
+    payload: TrustUserCreate,
+    admin: TrustUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> TrustUser:
+    email_norm = payload.email.strip().lower()
+    existing = await db.scalar(
+        select(TrustUser).where(TrustUser.trust_id == admin.trust_id, TrustUser.email == email_norm)
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail="User with this email already exists in this Trust")
+
+    new_user = TrustUser(
+        trust_id=admin.trust_id,
+        full_name=payload.full_name.strip(),
+        email=email_norm,
+        password_hash=hash_password(payload.password),
+        role=payload.role,
+        is_active=True,
+    )
+    db.add(new_user)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=admin.trust_id,
+        actor=admin,
+        action="USER_CREATED",
+        entity_type="TrustUser",
+        entity_id=new_user.id,
+        details=f"Added user {new_user.full_name} ({new_user.email}) with role {new_user.role}",
+    )
+    await db.commit()
+    await db.refresh(new_user)
+    return new_user
+
+
+@router.patch("/users/{user_id}/toggle", response_model=TrustUserOut)
+async def toggle_trust_user(
+    user_id: str,
+    admin: TrustUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> TrustUser:
+    target = await db.get(TrustUser, user_id)
+    if not target or target.trust_id != admin.trust_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.id == admin.id:
+        raise HTTPException(status_code=400, detail="Cannot deactivate your own active admin account")
+    target.is_active = not target.is_active
+    await record_audit_log(
+        db=db,
+        trust_id=admin.trust_id,
+        actor=admin,
+        action="USER_STATUS_CHANGED",
+        entity_type="TrustUser",
+        entity_id=target.id,
+        details=f"{'Activated' if target.is_active else 'Deactivated'} user {target.full_name} ({target.email})",
+    )
+    await db.commit()
+    await db.refresh(target)
+    return target
+
+
+@router.get("/audit-logs", response_model=list[AuditLogOut])
+async def list_audit_logs(
+    trust_id: str | None = Query(default=None),
+    actor_user_id: str | None = Query(default=None),
+    entity_type: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[AuditLog]:
+    effective_trust_id = trust_id or (current_user.trust_id if current_user else None)
+    if not effective_trust_id:
+        raise HTTPException(status_code=400, detail="trust_id is required")
+    stmt = select(AuditLog).where(AuditLog.trust_id == effective_trust_id)
+    if actor_user_id:
+        stmt = stmt.where(AuditLog.actor_user_id == actor_user_id)
+    if entity_type:
+        stmt = stmt.where(AuditLog.entity_type == entity_type)
+    logs = (await db.scalars(stmt.order_by(AuditLog.created_at.desc()).limit(limit))).all()
+    return list(logs)
+
+
+@router.get("/dashboard/summary", response_model=DashboardSummaryOut)
+async def dashboard_summary(
+    current_user: TrustUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> DashboardSummaryOut:
+    tid = current_user.trust_id
+    docs = (await db.scalars(select(DocumentManifest).where(DocumentManifest.trust_id == tid))).all()
+    bills = (await db.scalars(select(TrustBill).where(TrustBill.trust_id == tid))).all()
+    inv = (await db.scalars(select(InventoryItem).where(InventoryItem.trust_id == tid))).all()
+    peers = (await db.scalars(select(PeerNode).where(PeerNode.trust_id == tid))).all()
+    users = (await db.scalars(select(TrustUser).where(TrustUser.trust_id == tid))).all()
+    recent = (
+        await db.scalars(select(AuditLog).where(AuditLog.trust_id == tid).order_by(AuditLog.created_at.desc()).limit(10))
+    ).all()
+
+    pending_bills = [b for b in bills if b.status == "PENDING"]
+    low_stock = [i for i in inv if i.current_stock <= i.min_reorder_level]
+    online_peers = [p for p in peers if _is_peer_online(p.last_seen_at)]
+
+    return DashboardSummaryOut(
+        documents_count=len(docs),
+        bills_count=len(bills),
+        pending_bills_count=len(pending_bills),
+        pending_bills_amount=round(sum(b.net_payable_amount for b in pending_bills), 2),
+        inventory_count=len(inv),
+        low_stock_count=len(low_stock),
+        online_peers_count=len(online_peers),
+        users_count=len(users),
+        recent_logs=[AuditLogOut.model_validate(r) for r in recent],
+    )
 
 
 @router.post("/trusts", response_model=TrustOut, status_code=status.HTTP_201_CREATED)
@@ -131,13 +339,26 @@ async def get_trust_by_code(code: str, db: AsyncSession = Depends(get_db)) -> Tr
 
 @router.post("/trusts/{trust_id}/compliance", response_model=ComplianceOut, status_code=status.HTTP_201_CREATED)
 async def add_compliance_record(
-    trust_id: str, payload: ComplianceCreate, db: AsyncSession = Depends(get_db)
+    trust_id: str,
+    payload: ComplianceCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
 ) -> ComplianceRecord:
     trust = await db.get(Trust, trust_id)
     if not trust:
         raise HTTPException(status_code=404, detail="Trust not found")
     record = ComplianceRecord(trust_id=trust_id, **payload.model_dump())
     db.add(record)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="COMPLIANCE_RECORD_ADDED",
+        entity_type="ComplianceRecord",
+        entity_id=record.id,
+        details=f"Added {record.filing_type} ({record.fiscal_year}) — {record.status}",
+    )
     await db.commit()
     await db.refresh(record)
     return record
@@ -209,7 +430,9 @@ async def list_peers(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[
 
 @router.post("/documents", response_model=DocumentManifestOut, status_code=status.HTTP_201_CREATED)
 async def register_document_manifest(
-    payload: DocumentManifestCreate, db: AsyncSession = Depends(get_db)
+    payload: DocumentManifestCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
 ) -> DocumentManifestOut:
     """Register metadata for a file stored ONLY on a Trust member's local PC."""
     trust = await db.get(Trust, payload.trust_id)
@@ -239,6 +462,17 @@ async def register_document_manifest(
         )
         db.add(doc)
         await db.flush()
+        await record_audit_log(
+            db=db,
+            trust_id=payload.trust_id,
+            actor=current_user,
+            actor_name_fallback=payload.uploaded_by,
+            actor_role_fallback="MEMBER",
+            action="DOCUMENT_UPLOADED",
+            entity_type="DocumentManifest",
+            entity_id=doc.id,
+            details=f"Uploaded '{doc.title}' ({doc.original_filename}) on {peer.node_name}",
+        )
 
     replica = await db.scalar(
         select(DocumentReplica).where(
@@ -267,7 +501,10 @@ async def register_document_manifest(
 
 @router.post("/trusts/{trust_id}/inventory", response_model=InventoryItemOut, status_code=status.HTTP_201_CREATED)
 async def upsert_inventory_item(
-    trust_id: str, payload: InventoryItemCreate, db: AsyncSession = Depends(get_db)
+    trust_id: str,
+    payload: InventoryItemCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
 ) -> InventoryItem:
     trust = await db.get(Trust, trust_id)
     if not trust:
@@ -279,9 +516,21 @@ async def upsert_inventory_item(
     if item is None:
         item = InventoryItem(trust_id=trust_id, **payload.model_dump())
         db.add(item)
+        action = "INVENTORY_ADDED"
     else:
         for k, v in payload.model_dump().items():
             setattr(item, k, v)
+        action = "INVENTORY_UPDATED"
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action=action,
+        entity_type="InventoryItem",
+        entity_id=item.id,
+        details=f"{item.name} ({item.sku}) stock={item.current_stock}, min={item.min_reorder_level}",
+    )
     await db.commit()
     await db.refresh(item)
     return item
@@ -321,7 +570,10 @@ async def solve_trust_inventory_reorder(trust_id: str, db: AsyncSession = Depend
 
 @router.post("/trusts/{trust_id}/bills", response_model=TrustBillOut, status_code=status.HTTP_201_CREATED)
 async def create_trust_bill(
-    trust_id: str, payload: TrustBillCreate, db: AsyncSession = Depends(get_db)
+    trust_id: str,
+    payload: TrustBillCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
 ) -> TrustBill:
     trust = await db.get(Trust, trust_id)
     if not trust:
@@ -357,6 +609,16 @@ async def create_trust_bill(
         document_sha256=payload.document_sha256,
     )
     db.add(bill)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="BILL_LOGGED",
+        entity_type="TrustBill",
+        entity_id=bill.id,
+        details=f"Logged bill {bill.bill_number} for {bill.vendor_name} (Net ₹{bill.net_payable_amount:.2f})",
+    )
     await db.commit()
     await db.refresh(bill)
     return bill
@@ -374,12 +636,25 @@ async def list_trust_bills(trust_id: str, db: AsyncSession = Depends(get_db)) ->
 
 @router.patch("/bills/{bill_id}/status", response_model=TrustBillOut)
 async def update_bill_status(
-    bill_id: str, payload: TrustBillStatusUpdate, db: AsyncSession = Depends(get_db)
+    bill_id: str,
+    payload: TrustBillStatusUpdate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
 ) -> TrustBill:
     bill = await db.get(TrustBill, bill_id)
     if not bill:
         raise HTTPException(status_code=404, detail="Bill not found")
+    old_status = bill.status
     bill.status = payload.status
+    await record_audit_log(
+        db=db,
+        trust_id=bill.trust_id,
+        actor=current_user,
+        action="BILL_STATUS_CHANGED",
+        entity_type="TrustBill",
+        entity_id=bill.id,
+        details=f"Updated bill {bill.bill_number} status: {old_status} -> {bill.status}",
+    )
     await db.commit()
     await db.refresh(bill)
     return bill
@@ -462,7 +737,10 @@ async def register_replica(
 
 @router.post("/trusts/{trust_id}/inventory", response_model=InventoryItemOut, status_code=status.HTTP_201_CREATED)
 async def upsert_inventory_item(
-    trust_id: str, payload: InventoryItemCreate, db: AsyncSession = Depends(get_db)
+    trust_id: str,
+    payload: InventoryItemCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
 ) -> InventoryItem:
     trust = await db.get(Trust, trust_id)
     if not trust:
@@ -474,9 +752,21 @@ async def upsert_inventory_item(
     if item is None:
         item = InventoryItem(trust_id=trust_id, **payload.model_dump())
         db.add(item)
+        action = "INVENTORY_ADDED"
     else:
         for k, v in payload.model_dump().items():
             setattr(item, k, v)
+        action = "INVENTORY_UPDATED"
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action=action,
+        entity_type="InventoryItem",
+        entity_id=item.id,
+        details=f"{item.name} ({item.sku}) stock={item.current_stock}, min={item.min_reorder_level}",
+    )
     await db.commit()
     await db.refresh(item)
     return item
@@ -516,7 +806,10 @@ async def solve_trust_inventory_reorder(trust_id: str, db: AsyncSession = Depend
 
 @router.post("/trusts/{trust_id}/bills", response_model=TrustBillOut, status_code=status.HTTP_201_CREATED)
 async def create_trust_bill(
-    trust_id: str, payload: TrustBillCreate, db: AsyncSession = Depends(get_db)
+    trust_id: str,
+    payload: TrustBillCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
 ) -> TrustBill:
     trust = await db.get(Trust, trust_id)
     if not trust:
@@ -552,6 +845,16 @@ async def create_trust_bill(
         document_sha256=payload.document_sha256,
     )
     db.add(bill)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="BILL_LOGGED",
+        entity_type="TrustBill",
+        entity_id=bill.id,
+        details=f"Logged bill {bill.bill_number} for {bill.vendor_name} (Net ₹{bill.net_payable_amount:.2f})",
+    )
     await db.commit()
     await db.refresh(bill)
     return bill
@@ -569,12 +872,25 @@ async def list_trust_bills(trust_id: str, db: AsyncSession = Depends(get_db)) ->
 
 @router.patch("/bills/{bill_id}/status", response_model=TrustBillOut)
 async def update_bill_status(
-    bill_id: str, payload: TrustBillStatusUpdate, db: AsyncSession = Depends(get_db)
+    bill_id: str,
+    payload: TrustBillStatusUpdate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
 ) -> TrustBill:
     bill = await db.get(TrustBill, bill_id)
     if not bill:
         raise HTTPException(status_code=404, detail="Bill not found")
+    old_status = bill.status
     bill.status = payload.status
+    await record_audit_log(
+        db=db,
+        trust_id=bill.trust_id,
+        actor=current_user,
+        action="BILL_STATUS_CHANGED",
+        entity_type="TrustBill",
+        entity_id=bill.id,
+        details=f"Updated bill {bill.bill_number} status: {old_status} -> {bill.status}",
+    )
     await db.commit()
     await db.refresh(bill)
     return bill

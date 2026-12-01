@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "TrustWise — Zero-Cloud Trust ERP & Wi-Fi File Mesh",
-  description: "SuperWiser Family: Zero-cloud Trust document vault & local Wi-Fi P2P mesh",
+  title: "TrustWise — Charitable & Educational Trust ERP",
+  description: "Unified Trust Management ERP for Documents, Bills, Inventory, Compliance & Audit Trails",
 };
 
 export default function RootLayout({
@@ -13,8 +13,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="min-h-screen antialiased">{children}</body>
+      <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">{children}</body>
     </html>
   );
 }
-

@@ -3,9 +3,11 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.auth import hash_password
 from app.core.database import Base, get_db
 from app.core.security import verify_peer_transfer_token
 from app.main import app
+from app.models.trust import TrustUser
 
 
 @pytest.fixture
@@ -22,6 +24,7 @@ async def client():
 
     app.dependency_overrides[get_db] = override_get_db
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        ac._session_maker = session_maker  # type: ignore[attr-defined]
         yield ac
     app.dependency_overrides.clear()
     await engine.dispose()
@@ -32,7 +35,7 @@ async def test_trust_mesh_workflow(client: AsyncClient):
     # 1. Health check
     res = await client.get("/api/v1/health")
     assert res.status_code == 200
-    assert res.json()["storage_mode"] == "zero-cloud-local-wifi-mesh"
+    assert res.json()["status"] == "ok"
 
     # 2. Create a Trust
     res = await client.post(
@@ -176,4 +179,67 @@ async def test_trust_mesh_workflow(client: AsyncClient):
     res_bill_status = await client.patch(f"/api/v1/bills/{bill['id']}/status", json={"status": "APPROVED"})
     assert res_bill_status.status_code == 200
     assert res_bill_status.json()["status"] == "APPROVED"
+
+    # 11. Admin Login, User Creation, Role Enforcement & Audit Trail Tracking
+    session_maker = client._session_maker  # type: ignore[attr-defined]
+    async with session_maker() as db:
+        db.add(
+            TrustUser(
+                trust_id=trust_id,
+                full_name="Chief Admin",
+                email="admin@seva.org",
+                password_hash=hash_password("Secret@123"),
+                role="TRUST_ADMIN",
+                is_active=True,
+            )
+        )
+        await db.commit()
+
+    login_res = await client.post(
+        "/api/v1/auth/login",
+        json={"trust_code": "SEVA-001", "email": "admin@seva.org", "password": "Secret@123"},
+    )
+    assert login_res.status_code == 200
+    admin_token = login_res.json()["token"]
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # Admin adds an Accountant user
+    add_user_res = await client.post(
+        "/api/v1/users",
+        headers=admin_headers,
+        json={
+            "full_name": "Ramesh Gupta",
+            "email": "ramesh@seva.org",
+            "password": "User@123",
+            "role": "ACCOUNTANT",
+        },
+    )
+    assert add_user_res.status_code == 201
+    assert add_user_res.json()["role"] == "ACCOUNTANT"
+
+    # Accountant cannot add users (403)
+    acct_login = await client.post(
+        "/api/v1/auth/login",
+        json={"trust_code": "SEVA-001", "email": "ramesh@seva.org", "password": "User@123"},
+    )
+    acct_token = acct_login.json()["token"]
+    forbidden_res = await client.post(
+        "/api/v1/users",
+        headers={"Authorization": f"Bearer {acct_token}"},
+        json={"full_name": "X", "email": "x@seva.org", "password": "User@123", "role": "STAFF"},
+    )
+    assert forbidden_res.status_code == 403
+
+    # Audit log tracks who performed which task
+    logs_res = await client.get("/api/v1/audit-logs", headers=admin_headers)
+    assert logs_res.status_code == 200
+    actions = [l["action"] for l in logs_res.json()]
+    assert "USER_CREATED" in actions
+    assert "USER_LOGIN" in actions
+
+    # Dashboard summary
+    dash_res = await client.get("/api/v1/dashboard/summary", headers=admin_headers)
+    assert dash_res.status_code == 200
+    assert dash_res.json()["users_count"] == 2
+    assert dash_res.json()["bills_count"] == 1
 

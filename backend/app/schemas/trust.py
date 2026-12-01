@@ -164,3 +164,59 @@ class TrustBillOut(BaseModel):
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
 
+
+class LoginRequest(BaseModel):
+    trust_code: str = Field(..., min_length=2, max_length=32)
+    email: str = Field(..., min_length=3, max_length=160)
+    password: str = Field(..., min_length=4)
+
+
+class TrustUserCreate(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=3, max_length=160)
+    password: str = Field(..., min_length=6)
+    role: str = Field(default="ACCOUNTANT", pattern="^(TRUST_ADMIN|TRUSTEE|ACCOUNTANT|AUDITOR|STAFF)$")
+
+
+class TrustUserOut(BaseModel):
+    id: str
+    trust_id: str
+    full_name: str
+    email: str
+    role: str
+    is_active: bool
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class LoginResponse(BaseModel):
+    token: str
+    user: TrustUserOut
+    trust: TrustOut
+
+
+class AuditLogOut(BaseModel):
+    id: str
+    trust_id: str
+    actor_user_id: str | None = None
+    actor_name: str
+    actor_role: str
+    action: str
+    entity_type: str
+    entity_id: str | None = None
+    details: str
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class DashboardSummaryOut(BaseModel):
+    documents_count: int
+    bills_count: int
+    pending_bills_count: int
+    pending_bills_amount: float
+    inventory_count: int
+    low_stock_count: int
+    online_peers_count: int
+    users_count: int
+    recent_logs: list[AuditLogOut]
+
