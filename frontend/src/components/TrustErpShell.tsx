@@ -340,9 +340,12 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
 
       {/* Sidebar (Slide-over drawer on mobile, fixed column on lg+) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-900 text-slate-200 transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-slate-800/40 text-slate-100 transition-transform duration-200 lg:static lg:translate-x-0 ${
           mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
         }`}
+        style={{
+          background: "linear-gradient(180deg, #0f172a 0%, #312e81 55%, #be123c 100%)",
+        }}
       >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -451,22 +454,17 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
           {section === "dashboard" && (
             <div className="space-y-6">
               {/* Executive Welcome Banner */}
-              <div
-                className="flex flex-wrap items-center justify-between gap-4 rounded-2xl p-6 text-white shadow-sm"
-                style={{
-                  background: "linear-gradient(135deg, #0f172a 0%, #312e81 55%, #be123c 100%)",
-                }}
-              >
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
                 <div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-amber-300">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-indigo-600">
                     <span>{trust.code}</span>
                     {trust.section_12a_number && <span>&middot; 12A: {trust.section_12a_number}</span>}
                     {trust.section_80g_number && <span>&middot; 80G: {trust.section_80g_number}</span>}
                   </div>
-                  <h2 className="mt-1 text-xl font-bold tracking-tight">
+                  <h2 className="mt-1 text-xl font-bold tracking-tight text-slate-900">
                     Welcome back, {user.full_name}
                   </h2>
-                  <p className="mt-1 text-xs text-slate-200">
+                  <p className="mt-1 text-xs text-slate-500">
                     Signed in as {user.role.replace("_", " ")} &middot; All Trust actions are tracked in the Audit Log
                   </p>
                 </div>
@@ -474,15 +472,8 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => setSection("documents")}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-xs transition hover:bg-white/25"
-                  >
-                    <Upload className="h-3.5 w-3.5" /> Upload Document
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setSection("bills")}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-xs transition hover:bg-white/25"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
                   >
                     <Receipt className="h-3.5 w-3.5" /> Record Bill
                   </button>
