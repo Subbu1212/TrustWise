@@ -53,3 +53,4 @@ async def seed_default_trust_and_admin() -> None:
             details="Initialized Seva Charitable & Educational Trust (SEVA-001) with default Trust Admin",
         )
         await db.commit()
+

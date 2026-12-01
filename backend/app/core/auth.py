@@ -101,3 +101,4 @@ async def record_audit_log(
     )
     db.add(entry)
     return entry
+
