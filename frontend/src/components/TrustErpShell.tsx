@@ -329,7 +329,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
   };
 
   return (
-    <div className="flex min-h-screen overflow-x-hidden bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -338,9 +338,9 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
         />
       )}
 
-      {/* Sidebar (Slide-over drawer on mobile, sticky 100vh column on lg+) */}
+      {/* Fixed Sidebar (Slide-over drawer on mobile, fixed 100dvh on lg+) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-64 shrink-0 flex-col border-r border-slate-800/40 text-slate-100 transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-64 flex-col border-r border-slate-800/40 text-slate-100 transition-transform duration-200 lg:translate-x-0 ${
           mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
         }`}
         style={{
@@ -411,7 +411,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
       </aside>
 
       {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-screen min-w-0 flex-1 flex-col lg:pl-64">
         <header className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6 sm:py-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
