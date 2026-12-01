@@ -1,0 +1,135 @@
+import hashlib
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.core.database import Base, get_db
+from app.core.security import verify_peer_transfer_token
+from app.main import app
+
+
+@pytest.fixture
+async def client():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with session_maker() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        yield ac
+    app.dependency_overrides.clear()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_trust_mesh_workflow(client: AsyncClient):
+    # 1. Health check
+    res = await client.get("/api/v1/health")
+    assert res.status_code == 200
+    assert res.json()["storage_mode"] == "zero-cloud-local-wifi-mesh"
+
+    # 2. Create a Trust
+    res = await client.post(
+        "/api/v1/trusts",
+        json={
+            "code": "SEVA-001",
+            "name": "Seva Charitable Educational Trust",
+            "section_12a_number": "AAATS1234E20214",
+            "section_80g_number": "AAATS1234E20215",
+        },
+    )
+    assert res.status_code == 201
+    trust_id = res.json()["id"]
+
+    # 3. Add compliance record
+    res = await client.post(
+        f"/api/v1/trusts/{trust_id}/compliance",
+        json={"fiscal_year": "2025-26", "filing_type": "AUDIT_10B", "status": "FILED"},
+    )
+    assert res.status_code == 201
+    assert res.json()["filing_type"] == "AUDIT_10B"
+
+    # 4. Register Accountant-PC & Trustee-PC on office Wi-Fi
+    res_a = await client.post(
+        "/api/v1/peers/heartbeat",
+        json={
+            "trust_id": trust_id,
+            "node_name": "Accountant-PC",
+            "hostname": "acct-win11",
+            "lan_ip": "192.168.1.42",
+            "port": 8765,
+        },
+    )
+    assert res_a.status_code == 200
+    peer_a_id = res_a.json()["id"]
+
+    res_b = await client.post(
+        "/api/v1/peers/heartbeat",
+        json={
+            "trust_id": trust_id,
+            "node_name": "Trustee-PC",
+            "hostname": "trustee-mac",
+            "lan_ip": "192.168.1.55",
+            "port": 8765,
+        },
+    )
+    assert res_b.status_code == 200
+    peer_b_id = res_b.json()["id"]
+
+    # 5. Accountant-PC uploads a file locally & registers metadata manifest ONLY (zero bytes in DB)
+    sample_bytes = b"CONFIDENTIAL_TRUST_AUDIT_FY25_26"
+    sha256 = hashlib.sha256(sample_bytes).hexdigest()
+
+    res_doc = await client.post(
+        "/api/v1/documents",
+        json={
+            "trust_id": trust_id,
+            "title": "FY 2025-26 Statutory Audit Report",
+            "category": "AUDIT_REPORT",
+            "original_filename": "FY25_26_Audit.pdf",
+            "mime_type": "application/pdf",
+            "file_size": len(sample_bytes),
+            "sha256_hash": sha256,
+            "uploaded_by": "Ramesh (Accountant)",
+            "peer_node_id": peer_a_id,
+            "local_path_hint": "vault/" + sha256,
+        },
+    )
+    assert res_doc.status_code == 201
+    doc = res_doc.json()
+    assert len(doc["replicas"]) == 1
+    assert doc["replicas"][0]["node_name"] == "Accountant-PC"
+    assert doc["replicas"][0]["p2p_url"] == f"http://192.168.1.42:8765/p2p/files/{sha256}"
+
+    # 6. Trustee-PC requests a transfer token to pull the file over Wi-Fi
+    res_tok = await client.post(f"/api/v1/documents/{doc['id']}/transfer-token")
+    assert res_tok.status_code == 200
+    tok_data = res_tok.json()
+    assert len(tok_data["online_peer_urls"]) == 1
+    assert verify_peer_transfer_token(tok_data["token"], sha256, trust_id) is True
+
+    # 7. After pulling over Wi-Fi, Trustee-PC registers itself as a second replica
+    res_rep = await client.post(
+        f"/api/v1/documents/{doc['id']}/replicas",
+        json={"peer_node_id": peer_b_id},
+    )
+    assert res_rep.status_code == 200
+    assert len(res_rep.json()["replicas"]) == 2
+
+    # 8. Resolve trust by code and verify strict multi-trust isolation
+    res_by_code = await client.get("/api/v1/trusts/by-code/SEVA-001")
+    assert res_by_code.status_code == 200
+    assert res_by_code.json()["id"] == trust_id
+
+    res_t2 = await client.post("/api/v1/trusts", json={"code": "OTHER-002", "name": "Other Trust"})
+    assert res_t2.status_code == 201
+    t2_id = res_t2.json()["id"]
+    assert (await client.get(f"/api/v1/documents?trust_id={t2_id}")).json() == []
+    assert (await client.get(f"/api/v1/peers?trust_id={t2_id}")).json() == []
+

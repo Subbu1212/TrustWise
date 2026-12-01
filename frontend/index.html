@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TrustWise — Zero-Cloud Trust ERP &amp; Wi-Fi File Mesh</title>
+  <style>
+    :root {
+      --bg: #0b1320;
+      --card: #121c2e;
+      --border: #1f2e47;
+      --text: #e6edf7;
+      --muted: #8fa3bf;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: Inter, system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .container { max-width: 1120px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
+    h1 { margin: 0; font-size: 22px; }
+    .badge { background: rgba(34, 197, 94, 0.14); color: var(--green); border: 1px solid rgba(34, 197, 94, 0.35); padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 18px; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .card h2 { margin: 0 0 12px 0; font-size: 16px; color: var(--accent); }
+    label { display: block; font-size: 12px; color: var(--muted); margin-top: 10px; margin-bottom: 4px; }
+    input, select, button { width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: #0d1626; color: var(--text); font-size: 13px; }
+    button { background: #0284c7; border: none; font-weight: 600; cursor: pointer; margin-top: 12px; }
+    button:hover { background: #0369a1; }
+    button.secondary { background: #1e293b; border: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .pill-online { color: var(--green); font-weight: 600; }
+    .pill-offline { color: var(--amber); font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+    .status-bar { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>TrustWise &mdash; SuperWiser Family</h1>
+        <div class="status-bar">Zero-Cloud Storage: Files stay on Trust PCs &amp; travel over local Wi-Fi</div>
+      </div>
+      <span class="badge">Zero AWS / Cloud Egress</span>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <h2>1. Connection &amp; Trust Setup</h2>
+        <label>TrustWise DB API URL</label>
+        <input id="apiUrl" value="http://127.0.0.1:8002/api/v1" />
+        <label>My Local Peer Agent URL (this PC)</label>
+        <input id="peerUrl" value="http://127.0.0.1:8765" />
+        <label>Select Trust</label>
+        <select id="trustSelect" onchange="refreshAll()"></select>
+        <div style="display:flex; gap:8px;">
+          <button onclick="createDemoTrust()">+ Create Demo Trust</button>
+          <button class="secondary" onclick="registerThisPc()">Register This PC on Wi-Fi</button>
+        </div>
+        <div id="connStatus" class="status-bar"></div>
+      </div>
+
+      <div class="card">
+        <h2>2. Upload File (Stays on This PC Only)</h2>
+        <label>Document Title</label>
+        <input id="docTitle" placeholder="e.g., FY 2025-26 Audit Report (Form 10B)" />
+        <label>Category</label>
+        <select id="docCategory">
+          <option value="TRUST_DEED">Trust Deed</option>
+          <option value="AUDIT_REPORT">Audit Report (10B)</option>
+          <option value="FCRA_FILING">FCRA Filing</option>
+          <option value="DONOR_RECEIPT">80G Donor Receipt</option>
+          <option value="MINUTES">Trustee Meeting Minutes</option>
+        </select>
+        <label>Uploaded By</label>
+        <input id="uploadedBy" value="Accountant" />
+        <label>Select File</label>
+        <input id="fileInput" type="file" />
+        <button onclick="uploadLocally()">Save to Local PC &amp; Announce on Wi-Fi</button>
+        <div id="uploadStatus" class="status-bar"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 18px;">
+      <h2>3. Online Trust PCs on Office Wi-Fi</h2>
+      <table>
+        <thead>
+          <tr><th>PC Name</th><th>LAN IP : Port</th><th>Status</th><th>Last Heartbeat</th></tr>
+        </thead>
+        <tbody id="peersBody"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>4. Trust Document Registry (Metadata in DB, Files on Wi-Fi Peers)</h2>
+      <table>
+        <thead>
+          <tr><th>Document</th><th>Category</th><th>SHA-256</th><th>Held By (Wi-Fi Peers)</th><th>Action</th></tr>
+        </thead>
+        <tbody id="docsBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    let myPeerNodeId = null;
+
+    const api = () => document.getElementById("apiUrl").value.replace(/\/$/, "");
+    const peer = () => document.getElementById("peerUrl").value.replace(/\/$/, "");
+    const trustId = () => document.getElementById("trustSelect").value;
+
+    async function loadTrusts() {
+      const res = await fetch(`${api()}/trusts`);
+      const trusts = await res.json();
+      const sel = document.getElementById("trustSelect");
+      const current = sel.value;
+      sel.innerHTML = trusts.map(t => `<option value="${t.id}">${t.code} &mdash; ${t.name}</option>`).join("");
+      if (current && trusts.some(t => t.id === current)) sel.value = current;
+      await refreshAll();
+    }
+
+    async function createDemoTrust() {
+      const code = "TRUST-" + Math.floor(100 + Math.random() * 900);
+      await fetch(`${api()}/trusts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, name: `Seva Educational Trust (${code})` })
+      });
+      await loadTrusts();
+    }
+
+    async function registerThisPc() {
+      if (!trustId()) return alert("Create or select a Trust first.");
+      const statusRes = await fetch(`${peer()}/local/status`);
+      const st = await statusRes.json();
+      const hb = await fetch(`${api()}/peers/heartbeat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          trust_id: trustId(),
+          node_name: st.node_name,
+          hostname: st.node_name,
+          lan_ip: st.lan_ip,
+          port: st.port,
+          available_hashes: st.stored_hashes
+        })
+      });
+      const data = await hb.json();
+      myPeerNodeId = data.id;
+      document.getElementById("connStatus").innerText = `Registered ${data.node_name} (${data.lan_ip}:${data.port})`;
+      await refreshAll();
+    }
+
+    async function uploadLocally() {
+      const file = document.getElementById("fileInput").files[0];
+      if (!file || !trustId()) return alert("Select a Trust and a file.");
+      if (!myPeerNodeId) await registerThisPc();
+
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("title", document.getElementById("docTitle").value || file.name);
+      fd.append("category", document.getElementById("docCategory").value);
+      fd.append("uploaded_by", document.getElementById("uploadedBy").value);
+      fd.append("trust_id", trustId());
+      fd.append("peer_node_id", myPeerNodeId);
+
+      const res = await fetch(`${peer()}/local/upload`, { method: "POST", body: fd });
+      const data = await res.json();
+      document.getElementById("uploadStatus").innerText =
+        `Saved locally (${data.sha256_hash.slice(0, 12)}...) | DB manifest synced: ${data.manifest_registered}`;
+      await refreshAll();
+    }
+
+    async function downloadOverWifi(docId) {
+      const res = await fetch(`${api()}/documents/${docId}/transfer-token`, { method: "POST" });
+      const tok = await res.json();
+      if (!tok.online_peer_urls.length) return alert("No peer holding this file is currently online on Wi-Fi.");
+      window.open(tok.online_peer_urls[0], "_blank");
+    }
+
+    async function refreshAll() {
+      if (!trustId()) return;
+      const [peersRes, docsRes] = await Promise.all([
+        fetch(`${api()}/peers?trust_id=${trustId()}`),
+        fetch(`${api()}/documents?trust_id=${trustId()}`)
+      ]);
+      const peers = await peersRes.json();
+      const docs = await docsRes.json();
+
+      document.getElementById("peersBody").innerHTML = peers.map(p => `
+        <tr>
+          <td>${p.node_name}</td>
+          <td class="mono">${p.lan_ip}:${p.port}</td>
+          <td class="${p.is_online ? "pill-online" : "pill-offline"}">${p.is_online ? "Online on Wi-Fi" : "Offline"}</td>
+          <td class="mono">${new Date(p.last_seen_at).toLocaleTimeString()}</td>
+        </tr>
+      `).join("");
+
+      document.getElementById("docsBody").innerHTML = docs.map(d => `
+        <tr>
+          <td><strong>${d.title}</strong><br/><span class="mono">${d.original_filename} (${d.file_size} B)</span></td>
+          <td>${d.category}</td>
+          <td class="mono">${d.sha256_hash.slice(0, 14)}...</td>
+          <td>${d.replicas.map(r => `<span class="${r.is_online ? "pill-online" : "pill-offline"}">${r.node_name} (${r.lan_ip})</span>`).join(", ")}</td>
+          <td><button style="margin:0;padding:6px 10px;" onclick="downloadOverWifi('${d.id}')">Fetch over Wi-Fi</button></td>
+        </tr>
+      `).join("");
+    }
+
+    loadTrusts().catch(() => {
+      document.getElementById("connStatus").innerText = "Start TrustWise API (port 8002) & Peer Agent (port 8765) to connect.";
+    });
+  </script>
+</body>
+</html>
+

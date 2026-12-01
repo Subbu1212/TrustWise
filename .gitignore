@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.pytest_cache/
+*.db
+*.sqlite3
+
+# Local TrustWise Vault (never commit actual trust files)
+vault/
+peer_vault*/
+.trustwise_vault/
+
+# Node / Frontend
+node_modules/
+.next/
+out/
+dist/
+
+# Env
+.env
+.env.local
+
