@@ -9,6 +9,7 @@ import {
   FileText,
   LayoutDashboard,
   LogOut,
+  Menu,
   Package,
   Plus,
   Receipt,
@@ -17,6 +18,7 @@ import {
   Upload,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import {
   AuditLog,
@@ -62,6 +64,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
   const isAdmin = user.role === "TRUST_ADMIN";
 
   const [section, setSection] = useState<NavSection>("dashboard");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [documents, setDocuments] = useState<DocumentManifest[]>([]);
   const [peers, setPeers] = useState<PeerNode[]>([]);
@@ -326,17 +329,39 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
   };
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      {/* Sidebar */}
-      <aside className="flex w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-900 text-slate-200">
-        <div className="flex items-center gap-3 border-b border-slate-800 px-5 py-4">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white">
-            <Building2 className="h-5 w-5" />
+    <div className="flex min-h-screen overflow-x-hidden bg-slate-50 text-slate-900">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
+
+      {/* Sidebar (Slide-over drawer on mobile, fixed column on lg+) */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-slate-200 bg-slate-900 text-slate-200 transition-transform duration-200 lg:static lg:translate-x-0 ${
+          mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
+              <Building2 className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-base font-bold tracking-tight text-white">TrustWise</div>
+              <div className="truncate text-[11px] text-slate-400">{trust.code}</div>
+            </div>
           </div>
-          <div className="min-w-0">
-            <div className="text-base font-bold tracking-tight text-white">TrustWise</div>
-            <div className="truncate text-[11px] text-slate-400">{trust.code}</div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
+            aria-label="Close navigation"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
@@ -346,7 +371,10 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setSection(item.id)}
+                onClick={() => {
+                  setSection(item.id);
+                  setMobileMenuOpen(false);
+                }}
                 className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition ${
                   section === item.id
                     ? "bg-indigo-600 text-white shadow-sm"
@@ -381,21 +409,32 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4">
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">{sectionTitles[section]}</h1>
-            <p className="text-xs text-slate-500">{trust.name}</p>
+        <header className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6 sm:py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 lg:hidden"
+              aria-label="Open navigation"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-bold text-slate-900 sm:text-lg">{sectionTitles[section]}</h1>
+              <p className="truncate text-xs text-slate-500">{trust.name}</p>
+            </div>
           </div>
           <button
             type="button"
             onClick={() => void refreshAll()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:px-3"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Refresh</span>
           </button>
         </header>
 
-        <main className="flex-1 p-6">
+        <main className="flex-1 p-4 sm:p-6">
           {toast && (
             <div
               className={`mb-5 rounded-lg border px-4 py-3 text-sm font-medium ${
@@ -688,7 +727,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
                 </div>
               </form>
 
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                     <tr>
@@ -798,7 +837,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
                 </div>
               </form>
 
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                     <tr>
@@ -912,7 +951,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
                 )}
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                     <tr>
@@ -990,7 +1029,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
                 </div>
               </form>
 
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                     <tr>
@@ -1081,7 +1120,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
                 </div>
               </form>
 
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                     <tr>
@@ -1151,7 +1190,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
                 </select>
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                     <tr>

@@ -58,7 +58,7 @@ export default function LoginView({ onSuccess }: LoginViewProps) {
       {/* Center Coral Login Card */}
       <main className="relative z-20 mx-auto my-6 w-full max-w-[430px]">
         <div
-          className="rounded-2xl px-8 py-9 shadow-[0_24px_60px_rgba(159,18,57,0.38)]"
+          className="rounded-2xl px-5 py-7 shadow-[0_24px_60px_rgba(159,18,57,0.38)] sm:px-8 sm:py-9"
           style={{ backgroundColor: "#f42553" }}
         >
           {error && (
