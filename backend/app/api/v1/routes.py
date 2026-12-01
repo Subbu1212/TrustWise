@@ -12,8 +12,10 @@ from app.models.trust import (
     ComplianceRecord,
     DocumentManifest,
     DocumentReplica,
+    InventoryItem,
     PeerNode,
     Trust,
+    TrustBill,
     utcnow,
 )
 from app.schemas.trust import (
@@ -21,13 +23,23 @@ from app.schemas.trust import (
     ComplianceOut,
     DocumentManifestCreate,
     DocumentManifestOut,
+    InventoryItemCreate,
+    InventoryItemOut,
     PeerHeartbeatIn,
     PeerNodeOut,
+    ReorderSolveOut,
     ReplicaPeerOut,
     ReplicaRegisterIn,
     TransferTokenOut,
+    TrustBillCreate,
+    TrustBillOut,
+    TrustBillStatusUpdate,
     TrustCreate,
     TrustOut,
+)
+from app.services.superwiser_client import (
+    compute_bill_via_superwiser,
+    solve_inventory_reorder_via_superwiser,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["TrustWise"])
@@ -253,6 +265,126 @@ async def register_document_manifest(
     return _serialize_document(loaded)
 
 
+@router.post("/trusts/{trust_id}/inventory", response_model=InventoryItemOut, status_code=status.HTTP_201_CREATED)
+async def upsert_inventory_item(
+    trust_id: str, payload: InventoryItemCreate, db: AsyncSession = Depends(get_db)
+) -> InventoryItem:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    item = await db.scalar(
+        select(InventoryItem).where(InventoryItem.trust_id == trust_id, InventoryItem.sku == payload.sku)
+    )
+    if item is None:
+        item = InventoryItem(trust_id=trust_id, **payload.model_dump())
+        db.add(item)
+    else:
+        for k, v in payload.model_dump().items():
+            setattr(item, k, v)
+    await db.commit()
+    await db.refresh(item)
+    return item
+
+
+@router.get("/trusts/{trust_id}/inventory", response_model=list[InventoryItemOut])
+async def list_inventory_items(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[InventoryItem]:
+    items = (
+        await db.scalars(select(InventoryItem).where(InventoryItem.trust_id == trust_id).order_by(InventoryItem.name))
+    ).all()
+    return list(items)
+
+
+@router.post("/trusts/{trust_id}/inventory/solve-reorder", response_model=ReorderSolveOut)
+async def solve_trust_inventory_reorder(trust_id: str, db: AsyncSession = Depends(get_db)) -> ReorderSolveOut:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    items = (await db.scalars(select(InventoryItem).where(InventoryItem.trust_id == trust_id))).all()
+    payload_items = [
+        {
+            "item_id": i.id,
+            "sku": i.sku,
+            "name": i.name,
+            "category": i.category,
+            "current_stock": i.current_stock,
+            "min_reorder_level": i.min_reorder_level,
+            "unit_cost": i.unit_cost,
+            "expiry_date": i.expiry_date,
+        }
+        for i in items
+    ]
+    synced, result = await solve_inventory_reorder_via_superwiser(payload_items)
+    return ReorderSolveOut(superwiser_synced=synced, result=result)
+
+
+@router.post("/trusts/{trust_id}/bills", response_model=TrustBillOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_bill(
+    trust_id: str, payload: TrustBillCreate, db: AsyncSession = Depends(get_db)
+) -> TrustBill:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    synced, computed = await compute_bill_via_superwiser(
+        bill_number=payload.bill_number,
+        vendor_name=payload.vendor_name,
+        vendor_gstin=payload.vendor_gstin or "",
+        vendor_pan=payload.vendor_pan or "",
+        description=payload.description,
+        quantity=payload.quantity,
+        unit_price=payload.unit_price,
+        gst_rate_percent=payload.gst_rate_percent,
+        tds_rate_percent=payload.tds_rate_percent,
+        is_inter_state=payload.is_inter_state,
+    )
+
+    bill = TrustBill(
+        trust_id=trust_id,
+        bill_number=computed["invoice_number"],
+        vendor_name=payload.vendor_name,
+        vendor_gstin=payload.vendor_gstin,
+        vendor_pan=payload.vendor_pan,
+        description=payload.description,
+        status="PENDING",
+        subtotal_amount=computed["subtotal_amount"],
+        total_gst_amount=computed["total_gst_amount"],
+        tds_amount=computed["tds_amount"],
+        net_payable_amount=computed["net_payable_amount"],
+        verification_seal=computed.get("verification_seal"),
+        superwiser_synced=synced,
+        document_sha256=payload.document_sha256,
+    )
+    db.add(bill)
+    await db.commit()
+    await db.refresh(bill)
+    return bill
+
+
+@router.get("/trusts/{trust_id}/bills", response_model=list[TrustBillOut])
+async def list_trust_bills(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBill]:
+    bills = (
+        await db.scalars(
+            select(TrustBill).where(TrustBill.trust_id == trust_id).order_by(TrustBill.created_at.desc())
+        )
+    ).all()
+    return list(bills)
+
+
+@router.patch("/bills/{bill_id}/status", response_model=TrustBillOut)
+async def update_bill_status(
+    bill_id: str, payload: TrustBillStatusUpdate, db: AsyncSession = Depends(get_db)
+) -> TrustBill:
+    bill = await db.get(TrustBill, bill_id)
+    if not bill:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    bill.status = payload.status
+    await db.commit()
+    await db.refresh(bill)
+    return bill
+
+
 @router.get("/documents", response_model=list[DocumentManifestOut])
 async def list_documents(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[DocumentManifestOut]:
     docs = (
@@ -326,4 +458,124 @@ async def register_replica(
     )
     assert loaded is not None
     return _serialize_document(loaded)
+
+
+@router.post("/trusts/{trust_id}/inventory", response_model=InventoryItemOut, status_code=status.HTTP_201_CREATED)
+async def upsert_inventory_item(
+    trust_id: str, payload: InventoryItemCreate, db: AsyncSession = Depends(get_db)
+) -> InventoryItem:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    item = await db.scalar(
+        select(InventoryItem).where(InventoryItem.trust_id == trust_id, InventoryItem.sku == payload.sku)
+    )
+    if item is None:
+        item = InventoryItem(trust_id=trust_id, **payload.model_dump())
+        db.add(item)
+    else:
+        for k, v in payload.model_dump().items():
+            setattr(item, k, v)
+    await db.commit()
+    await db.refresh(item)
+    return item
+
+
+@router.get("/trusts/{trust_id}/inventory", response_model=list[InventoryItemOut])
+async def list_inventory_items(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[InventoryItem]:
+    items = (
+        await db.scalars(select(InventoryItem).where(InventoryItem.trust_id == trust_id).order_by(InventoryItem.name))
+    ).all()
+    return list(items)
+
+
+@router.post("/trusts/{trust_id}/inventory/solve-reorder", response_model=ReorderSolveOut)
+async def solve_trust_inventory_reorder(trust_id: str, db: AsyncSession = Depends(get_db)) -> ReorderSolveOut:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    items = (await db.scalars(select(InventoryItem).where(InventoryItem.trust_id == trust_id))).all()
+    payload_items = [
+        {
+            "item_id": i.id,
+            "sku": i.sku,
+            "name": i.name,
+            "category": i.category,
+            "current_stock": i.current_stock,
+            "min_reorder_level": i.min_reorder_level,
+            "unit_cost": i.unit_cost,
+            "expiry_date": i.expiry_date,
+        }
+        for i in items
+    ]
+    synced, result = await solve_inventory_reorder_via_superwiser(payload_items)
+    return ReorderSolveOut(superwiser_synced=synced, result=result)
+
+
+@router.post("/trusts/{trust_id}/bills", response_model=TrustBillOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_bill(
+    trust_id: str, payload: TrustBillCreate, db: AsyncSession = Depends(get_db)
+) -> TrustBill:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    synced, computed = await compute_bill_via_superwiser(
+        bill_number=payload.bill_number,
+        vendor_name=payload.vendor_name,
+        vendor_gstin=payload.vendor_gstin or "",
+        vendor_pan=payload.vendor_pan or "",
+        description=payload.description,
+        quantity=payload.quantity,
+        unit_price=payload.unit_price,
+        gst_rate_percent=payload.gst_rate_percent,
+        tds_rate_percent=payload.tds_rate_percent,
+        is_inter_state=payload.is_inter_state,
+    )
+
+    bill = TrustBill(
+        trust_id=trust_id,
+        bill_number=computed["invoice_number"],
+        vendor_name=payload.vendor_name,
+        vendor_gstin=payload.vendor_gstin,
+        vendor_pan=payload.vendor_pan,
+        description=payload.description,
+        status="PENDING",
+        subtotal_amount=computed["subtotal_amount"],
+        total_gst_amount=computed["total_gst_amount"],
+        tds_amount=computed["tds_amount"],
+        net_payable_amount=computed["net_payable_amount"],
+        verification_seal=computed.get("verification_seal"),
+        superwiser_synced=synced,
+        document_sha256=payload.document_sha256,
+    )
+    db.add(bill)
+    await db.commit()
+    await db.refresh(bill)
+    return bill
+
+
+@router.get("/trusts/{trust_id}/bills", response_model=list[TrustBillOut])
+async def list_trust_bills(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBill]:
+    bills = (
+        await db.scalars(
+            select(TrustBill).where(TrustBill.trust_id == trust_id).order_by(TrustBill.created_at.desc())
+        )
+    ).all()
+    return list(bills)
+
+
+@router.patch("/bills/{bill_id}/status", response_model=TrustBillOut)
+async def update_bill_status(
+    bill_id: str, payload: TrustBillStatusUpdate, db: AsyncSession = Depends(get_db)
+) -> TrustBill:
+    bill = await db.get(TrustBill, bill_id)
+    if not bill:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    bill.status = payload.status
+    await db.commit()
+    await db.refresh(bill)
+    return bill
 

@@ -112,11 +112,134 @@ export async function registerLocalPeer(apiBase: string, peerBase: string, trust
   return hbRes.json();
 }
 
+export interface InventoryItem {
+  id: string;
+  trust_id: string;
+  sku: string;
+  name: string;
+  category: string;
+  current_stock: number;
+  min_reorder_level: number;
+  unit_cost: number;
+  expiry_date?: string | null;
+  updated_at: string;
+}
+
+export interface ReorderAlert {
+  sku: string;
+  name: string;
+  current_stock: number;
+  min_reorder_level: number;
+  deficit_to_reorder: number;
+  urgency: string;
+}
+
+export interface ReorderSolveResponse {
+  superwiser_synced: boolean;
+  result: {
+    reorder_alerts: ReorderAlert[];
+    [key: string]: unknown;
+  };
+}
+
+export interface TrustBill {
+  id: string;
+  trust_id: string;
+  bill_number: string;
+  vendor_name: string;
+  description: string;
+  status: string;
+  subtotal_amount: number;
+  total_gst_amount: number;
+  tds_amount: number;
+  net_payable_amount: number;
+  verification_seal?: string | null;
+  superwiser_synced: boolean;
+  document_sha256?: string | null;
+  created_at: string;
+}
+
 export async function requestTransferToken(apiBase: string, documentId: string): Promise<TransferTokenResponse> {
   const res = await fetch(`${apiBase}/documents/${encodeURIComponent(documentId)}/transfer-token`, {
     method: "POST",
   });
   if (!res.ok) throw new Error(`Failed to issue transfer token (${res.status})`);
+  return res.json();
+}
+
+export async function fetchInventory(apiBase: string, trustId: string): Promise<InventoryItem[]> {
+  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/inventory`);
+  if (!res.ok) throw new Error(`Failed to fetch inventory (${res.status})`);
+  return res.json();
+}
+
+export async function upsertInventoryItem(
+  apiBase: string,
+  trustId: string,
+  item: {
+    sku: string;
+    name: string;
+    category: string;
+    current_stock: number;
+    min_reorder_level: number;
+    unit_cost: number;
+  }
+): Promise<InventoryItem> {
+  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/inventory`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(item),
+  });
+  if (!res.ok) throw new Error(`Failed to save inventory item (${res.status})`);
+  return res.json();
+}
+
+export async function solveInventoryReorder(apiBase: string, trustId: string): Promise<ReorderSolveResponse> {
+  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/inventory/solve-reorder`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`Failed to solve reorder (${res.status})`);
+  return res.json();
+}
+
+export async function fetchBills(apiBase: string, trustId: string): Promise<TrustBill[]> {
+  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/bills`);
+  if (!res.ok) throw new Error(`Failed to fetch bills (${res.status})`);
+  return res.json();
+}
+
+export async function createTrustBill(
+  apiBase: string,
+  trustId: string,
+  bill: {
+    vendor_name: string;
+    description: string;
+    quantity: number;
+    unit_price: number;
+    gst_rate_percent: number;
+    tds_rate_percent: number;
+  }
+): Promise<TrustBill> {
+  const res = await fetch(`${apiBase}/trusts/${encodeURIComponent(trustId)}/bills`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(bill),
+  });
+  if (!res.ok) throw new Error(`Failed to create bill (${res.status})`);
+  return res.json();
+}
+
+export async function updateBillStatus(
+  apiBase: string,
+  billId: string,
+  status: "PENDING" | "APPROVED" | "PAID"
+): Promise<TrustBill> {
+  const res = await fetch(`${apiBase}/bills/${encodeURIComponent(billId)}/status`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  if (!res.ok) throw new Error(`Failed to update bill status (${res.status})`);
   return res.json();
 }
 

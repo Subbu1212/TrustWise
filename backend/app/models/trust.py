@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -102,4 +102,45 @@ class DocumentReplica(Base):
 
     document: Mapped["DocumentManifest"] = relationship(back_populates="replicas")
     peer_node: Mapped["PeerNode"] = relationship(back_populates="replicas")
+
+
+class InventoryItem(Base):
+    """Trust inventory item stored in TrustWise DB; reorder/valuation solved via SuperWiser."""
+
+    __tablename__ = "inventory_items"
+    __table_args__ = (UniqueConstraint("trust_id", "sku", name="uq_trust_sku"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    trust_id: Mapped[str] = mapped_column(ForeignKey("trusts.id", ondelete="CASCADE"), index=True)
+    sku: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(64), default="GENERAL")
+    current_stock: Mapped[float] = mapped_column(Float, default=0.0)
+    min_reorder_level: Mapped[float] = mapped_column(Float, default=10.0)
+    unit_cost: Mapped[float] = mapped_column(Float, default=0.0)
+    expiry_date: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class TrustBill(Base):
+    """Trust vendor bill / voucher tracked in TrustWise DB; GST/TDS & HMAC seal solved via SuperWiser."""
+
+    __tablename__ = "trust_bills"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    trust_id: Mapped[str] = mapped_column(ForeignKey("trusts.id", ondelete="CASCADE"), index=True)
+    bill_number: Mapped[str] = mapped_column(String(64))
+    vendor_name: Mapped[str] = mapped_column(String(200))
+    vendor_gstin: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    vendor_pan: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    description: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(24), default="PENDING")
+    subtotal_amount: Mapped[float] = mapped_column(Float)
+    total_gst_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    tds_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    net_payable_amount: Mapped[float] = mapped_column(Float)
+    verification_seal: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    superwiser_synced: Mapped[bool] = mapped_column(default=False)
+    document_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

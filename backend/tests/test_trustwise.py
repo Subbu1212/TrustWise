@@ -133,3 +133,47 @@ async def test_trust_mesh_workflow(client: AsyncClient):
     assert (await client.get(f"/api/v1/documents?trust_id={t2_id}")).json() == []
     assert (await client.get(f"/api/v1/peers?trust_id={t2_id}")).json() == []
 
+    # 9. Inventory Management + Reorder Check (SuperWiser Inventory Microservice integration)
+    res_inv = await client.post(
+        f"/api/v1/trusts/{trust_id}/inventory",
+        json={
+            "sku": "MED-KIT-01",
+            "name": "First Aid Medical Kits",
+            "category": "MEDICAL",
+            "current_stock": 3.0,
+            "min_reorder_level": 10.0,
+            "unit_cost": 450.0,
+        },
+    )
+    assert res_inv.status_code == 201
+    assert res_inv.json()["sku"] == "MED-KIT-01"
+
+    res_reorder = await client.post(f"/api/v1/trusts/{trust_id}/inventory/solve-reorder")
+    assert res_reorder.status_code == 200
+    assert len(res_reorder.json()["result"]["reorder_alerts"]) == 1
+
+    # 10. Bill Tracking (SuperWiser Financial Audit Microservice integration + local doc hash link)
+    res_bill = await client.post(
+        f"/api/v1/trusts/{trust_id}/bills",
+        json={
+            "vendor_name": "Apex Medical Supplies",
+            "description": "Medical Kits Purchase",
+            "quantity": 10,
+            "unit_price": 450.0,
+            "gst_rate_percent": 18.0,
+            "tds_rate_percent": 2.0,
+            "document_sha256": sha256,
+        },
+    )
+    assert res_bill.status_code == 201
+    bill = res_bill.json()
+    assert bill["subtotal_amount"] == 4500.0
+    assert bill["total_gst_amount"] == 810.0
+    assert bill["tds_amount"] == 90.0
+    assert bill["net_payable_amount"] == 5220.0
+    assert bill["document_sha256"] == sha256
+
+    res_bill_status = await client.patch(f"/api/v1/bills/{bill['id']}/status", json={"status": "APPROVED"})
+    assert res_bill_status.status_code == 200
+    assert res_bill_status.json()["status"] == "APPROVED"
+

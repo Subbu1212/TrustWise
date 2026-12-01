@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -102,4 +103,64 @@ class TransferTokenOut(BaseModel):
     token: str
     expires_at: int
     online_peer_urls: list[str]
+
+
+class InventoryItemCreate(BaseModel):
+    sku: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=200)
+    category: str = "GENERAL"
+    current_stock: float = Field(..., ge=0)
+    min_reorder_level: float = Field(default=10.0, ge=0)
+    unit_cost: float = Field(default=0.0, ge=0)
+    expiry_date: str | None = None
+
+
+class InventoryItemOut(InventoryItemCreate):
+    id: str
+    trust_id: str
+    updated_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ReorderSolveOut(BaseModel):
+    superwiser_synced: bool
+    result: dict[str, Any]
+
+
+class TrustBillCreate(BaseModel):
+    bill_number: str | None = None
+    vendor_name: str = Field(..., min_length=1, max_length=200)
+    vendor_gstin: str | None = ""
+    vendor_pan: str | None = ""
+    description: str = Field(..., min_length=1, max_length=255)
+    quantity: float = Field(default=1.0, gt=0)
+    unit_price: float = Field(..., ge=0)
+    gst_rate_percent: float = Field(default=18.0, ge=0, le=28)
+    tds_rate_percent: float = Field(default=0.0, ge=0, le=30)
+    is_inter_state: bool = False
+    document_sha256: str | None = None
+
+
+class TrustBillStatusUpdate(BaseModel):
+    status: str = Field(..., pattern="^(PENDING|APPROVED|PAID)$")
+
+
+class TrustBillOut(BaseModel):
+    id: str
+    trust_id: str
+    bill_number: str
+    vendor_name: str
+    vendor_gstin: str | None = None
+    vendor_pan: str | None = None
+    description: str
+    status: str
+    subtotal_amount: float
+    total_gst_amount: float
+    tds_amount: float
+    net_payable_amount: float
+    verification_seal: str | None = None
+    superwiser_synced: bool
+    document_sha256: str | None = None
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
 
