@@ -338,9 +338,9 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
         />
       )}
 
-      {/* Sidebar (Slide-over drawer on mobile, fixed column on lg+) */}
+      {/* Sidebar (Slide-over drawer on mobile, sticky 100vh column on lg+) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-slate-800/40 text-slate-100 transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-64 shrink-0 flex-col border-r border-slate-800/40 text-slate-100 transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
           mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
         }`}
         style={{
@@ -367,7 +367,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
           {navItems
             .filter((item) => !item.adminOnly || isAdmin)
             .map((item) => (
