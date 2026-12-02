@@ -243,3 +243,63 @@ async def test_trust_mesh_workflow(client: AsyncClient):
     assert dash_res.json()["users_count"] == 2
     assert dash_res.json()["bills_count"] == 1
 
+    # 12. Employees & Payroll (via SuperWiser Employee API / BYOD)
+    emp_res = await client.post(
+        f"/api/v1/trusts/{trust_id}/employees",
+        headers=admin_headers,
+        json={
+            "employee_code": "EMP-01",
+            "full_name": "Meera Kulkarni",
+            "designation": "Warden",
+            "department": "Hostel",
+            "pan": "ABCDE1234F",
+            "uan": "100123456789",
+            "ifsc": "SBIN0001234",
+            "bank_account": "123456789012",
+            "monthly_gross": 35000.0,
+        },
+    )
+    assert emp_res.status_code == 201
+    emp = emp_res.json()
+    assert emp["kyc_verified"] is True
+
+    pay_res = await client.post(
+        f"/api/v1/employees/{emp['id']}/payroll",
+        headers=admin_headers,
+        json={"payroll_month": 11, "payroll_year": 2026, "loss_of_pay_days": 0},
+    )
+    assert pay_res.status_code == 200
+
+    # 13. Buildings & Rooms Management (via SuperWiser Room Management API / BYOD)
+    bldg_res = await client.post(
+        f"/api/v1/trusts/{trust_id}/buildings",
+        headers=admin_headers,
+        json={"code": "WING-A", "name": "Dharamshala Wing A", "gender_type": "Universal"},
+    )
+    assert bldg_res.status_code == 201
+    bldg_id = bldg_res.json()["id"]
+
+    r1_res = await client.post(
+        f"/api/v1/trusts/{trust_id}/rooms",
+        headers=admin_headers,
+        json={"building_id": bldg_id, "room_number": "101", "floor": 1, "room_type": "Double", "bed_capacity": 2, "occupied_beds": 0},
+    )
+    assert r1_res.status_code == 201
+
+    sum_res = await client.get(f"/api/v1/trusts/{trust_id}/rooms/summary")
+    assert sum_res.status_code == 200
+    assert sum_res.json()["summary"]["total_buildings"] == 1
+    assert sum_res.json()["summary"]["unoccupied_rooms"] == 1
+
+    alloc_res = await client.post(
+        f"/api/v1/trusts/{trust_id}/rooms/allocate",
+        headers=admin_headers,
+        json={"building_id": bldg_id, "occupant_id": "g-1", "occupant_name": "Guest One"},
+    )
+    assert alloc_res.status_code == 200
+    assert alloc_res.json()["result"]["success"] is True
+
+    sum_after = await client.get(f"/api/v1/trusts/{trust_id}/rooms/summary")
+    assert sum_after.json()["summary"]["occupied_beds"] == 1
+    assert sum_after.json()["summary"]["partially_occupied_rooms"] == 1
+

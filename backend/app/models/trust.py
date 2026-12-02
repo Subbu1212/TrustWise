@@ -189,3 +189,56 @@ class AuditLog(Base):
     details: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+
+class TrustEmployee(Base):
+    """Trust employee record stored in TrustWise DB; KYC & payroll computed via SuperWiser."""
+
+    __tablename__ = "trust_employees"
+    __table_args__ = (UniqueConstraint("trust_id", "employee_code", name="uq_trust_emp_code"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    trust_id: Mapped[str] = mapped_column(ForeignKey("trusts.id", ondelete="CASCADE"), index=True)
+    employee_code: Mapped[str] = mapped_column(String(32))
+    full_name: Mapped[str] = mapped_column(String(120))
+    designation: Mapped[str] = mapped_column(String(100), default="Staff")
+    department: Mapped[str] = mapped_column(String(100), default="Operations")
+    pan: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    uan: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    ifsc: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    bank_account: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    monthly_gross: Mapped[float] = mapped_column(Float, default=0.0)
+    net_in_hand_salary: Mapped[float] = mapped_column(Float, default=0.0)
+    kyc_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TrustBuilding(Base):
+    """Trust building / residential wing stored in TrustWise DB."""
+
+    __tablename__ = "trust_buildings"
+    __table_args__ = (UniqueConstraint("trust_id", "code", name="uq_trust_bldg_code"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    trust_id: Mapped[str] = mapped_column(ForeignKey("trusts.id", ondelete="CASCADE"), index=True)
+    code: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(160))
+    gender_type: Mapped[str] = mapped_column(String(32), default="Universal")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TrustRoom(Base):
+    """Trust room stored in TrustWise DB; occupancy & allocation solved via SuperWiser."""
+
+    __tablename__ = "trust_rooms"
+    __table_args__ = (UniqueConstraint("building_id", "room_number", name="uq_bldg_room_no"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    trust_id: Mapped[str] = mapped_column(ForeignKey("trusts.id", ondelete="CASCADE"), index=True)
+    building_id: Mapped[str] = mapped_column(ForeignKey("trust_buildings.id", ondelete="CASCADE"), index=True)
+    room_number: Mapped[str] = mapped_column(String(32))
+    floor: Mapped[int] = mapped_column(Integer, default=1)
+    room_type: Mapped[str] = mapped_column(String(32), default="Double")
+    bed_capacity: Mapped[int] = mapped_column(Integer, default=2)
+    occupied_beds: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+

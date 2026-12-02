@@ -220,3 +220,77 @@ class DashboardSummaryOut(BaseModel):
     users_count: int
     recent_logs: list[AuditLogOut]
 
+
+class TrustEmployeeCreate(BaseModel):
+    employee_code: str = Field(..., min_length=1, max_length=32)
+    full_name: str = Field(..., min_length=2, max_length=120)
+    designation: str = "Staff"
+    department: str = "Operations"
+    pan: str | None = None
+    uan: str | None = None
+    ifsc: str | None = None
+    bank_account: str | None = None
+    monthly_gross: float = Field(..., gt=0)
+
+
+class TrustEmployeeOut(BaseModel):
+    id: str
+    trust_id: str
+    employee_code: str
+    full_name: str
+    designation: str
+    department: str
+    pan: str | None = None
+    uan: str | None = None
+    ifsc: str | None = None
+    monthly_gross: float
+    net_in_hand_salary: float
+    kyc_verified: bool
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PayrollRunIn(BaseModel):
+    payroll_month: int = Field(..., ge=1, le=12)
+    payroll_year: int = Field(..., ge=2000, le=2100)
+    loss_of_pay_days: float = 0.0
+    tds_deduction: float = 0.0
+    incentive_bonus: float = 0.0
+
+
+class TrustBuildingCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=32)
+    name: str = Field(..., min_length=2, max_length=160)
+    gender_type: str = "Universal"
+
+
+class TrustBuildingOut(TrustBuildingCreate):
+    id: str
+    trust_id: str
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TrustRoomCreate(BaseModel):
+    building_id: str
+    room_number: str = Field(..., min_length=1, max_length=32)
+    floor: int = 1
+    room_type: str = "Double"
+    bed_capacity: int = Field(default=2, ge=1)
+    occupied_beds: int = Field(default=0, ge=0)
+
+
+class TrustRoomOut(TrustRoomCreate):
+    id: str
+    trust_id: str
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class RoomAllocateIn(BaseModel):
+    building_id: str
+    occupant_id: str
+    occupant_name: str
+    gender: str = "Universal"
+    preferred_room_type: str | None = None
+

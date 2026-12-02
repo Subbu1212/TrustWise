@@ -26,6 +26,9 @@ from app.models.trust import (
     PeerNode,
     Trust,
     TrustBill,
+    TrustBuilding,
+    TrustEmployee,
+    TrustRoom,
     TrustSession,
     TrustUser,
     utcnow,
@@ -41,23 +44,36 @@ from app.schemas.trust import (
     InventoryItemOut,
     LoginRequest,
     LoginResponse,
+    PayrollRunIn,
     PeerHeartbeatIn,
     PeerNodeOut,
     ReorderSolveOut,
     ReplicaPeerOut,
     ReplicaRegisterIn,
+    RoomAllocateIn,
     TransferTokenOut,
     TrustBillCreate,
     TrustBillOut,
     TrustBillStatusUpdate,
+    TrustBuildingCreate,
+    TrustBuildingOut,
     TrustCreate,
+    TrustEmployeeCreate,
+    TrustEmployeeOut,
     TrustOut,
+    TrustRoomCreate,
+    TrustRoomOut,
     TrustUserCreate,
     TrustUserOut,
 )
 from app.services.superwiser_client import (
+    allocate_room_via_superwiser,
+    audit_employee_kyc_via_superwiser,
     compute_bill_via_superwiser,
+    compute_salary_via_superwiser,
+    run_payroll_via_superwiser,
     solve_inventory_reorder_via_superwiser,
+    summarize_rooms_via_superwiser,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["TrustWise"])
@@ -624,6 +640,252 @@ async def create_trust_bill(
     return bill
 
 
+@router.post("/trusts/{trust_id}/employees", response_model=TrustEmployeeOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_employee(
+    trust_id: str,
+    payload: TrustEmployeeCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustEmployee:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    _, kyc = await audit_employee_kyc_via_superwiser(payload.pan, payload.uan, payload.ifsc, payload.bank_account)
+    _, sal = await compute_salary_via_superwiser(payload.monthly_gross)
+
+    emp = TrustEmployee(
+        trust_id=trust_id,
+        employee_code=payload.employee_code.strip(),
+        full_name=payload.full_name.strip(),
+        designation=payload.designation,
+        department=payload.department,
+        pan=payload.pan,
+        uan=payload.uan,
+        ifsc=payload.ifsc,
+        bank_account=payload.bank_account,
+        monthly_gross=payload.monthly_gross,
+        net_in_hand_salary=float(sal.get("net_in_hand_salary", payload.monthly_gross)),
+        kyc_verified=bool(kyc.get("is_fully_compliant", False)),
+    )
+    db.add(emp)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="EMPLOYEE_ADDED",
+        entity_type="TrustEmployee",
+        entity_id=emp.id,
+        details=f"Added employee {emp.full_name} ({emp.employee_code}) · KYC Verified: {emp.kyc_verified}",
+    )
+    await db.commit()
+    await db.refresh(emp)
+    return emp
+
+
+@router.get("/trusts/{trust_id}/employees", response_model=list[TrustEmployeeOut])
+async def list_trust_employees(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustEmployee]:
+    rows = (
+        await db.scalars(
+            select(TrustEmployee).where(TrustEmployee.trust_id == trust_id).order_by(TrustEmployee.created_at.desc())
+        )
+    ).all()
+    return list(rows)
+
+
+@router.post("/employees/{employee_id}/payroll")
+async def run_employee_payroll(
+    employee_id: str,
+    payload: PayrollRunIn,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    emp = await db.get(TrustEmployee, employee_id)
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    synced, result = await run_payroll_via_superwiser(
+        {
+            "employee_id": emp.id,
+            "employee_code": emp.employee_code,
+            "employee_name": emp.full_name,
+            "payroll_month": payload.payroll_month,
+            "payroll_year": payload.payroll_year,
+            "monthly_gross": emp.monthly_gross,
+            "loss_of_pay_days": payload.loss_of_pay_days,
+            "tds_deduction": payload.tds_deduction,
+            "incentive_bonus": payload.incentive_bonus,
+        }
+    )
+    await record_audit_log(
+        db=db,
+        trust_id=emp.trust_id,
+        actor=current_user,
+        action="PAYROLL_COMPUTED",
+        entity_type="TrustEmployee",
+        entity_id=emp.id,
+        details=f"Computed payroll for {emp.full_name} ({payload.payroll_month}/{payload.payroll_year})",
+    )
+    await db.commit()
+    return {"superwiser_synced": synced, "payroll": result}
+
+
+@router.post("/trusts/{trust_id}/buildings", response_model=TrustBuildingOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_building(
+    trust_id: str,
+    payload: TrustBuildingCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustBuilding:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    bldg = TrustBuilding(trust_id=trust_id, **payload.model_dump())
+    db.add(bldg)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="BUILDING_ADDED",
+        entity_type="TrustBuilding",
+        entity_id=bldg.id,
+        details=f"Added building {bldg.name} ({bldg.code})",
+    )
+    await db.commit()
+    await db.refresh(bldg)
+    return bldg
+
+
+@router.get("/trusts/{trust_id}/buildings", response_model=list[TrustBuildingOut])
+async def list_trust_buildings(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBuilding]:
+    rows = (
+        await db.scalars(select(TrustBuilding).where(TrustBuilding.trust_id == trust_id).order_by(TrustBuilding.name))
+    ).all()
+    return list(rows)
+
+
+@router.post("/trusts/{trust_id}/rooms", response_model=TrustRoomOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_room(
+    trust_id: str,
+    payload: TrustRoomCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustRoom:
+    bldg = await db.get(TrustBuilding, payload.building_id)
+    if not bldg or bldg.trust_id != trust_id:
+        raise HTTPException(status_code=404, detail="Building not found for this Trust")
+
+    room = TrustRoom(trust_id=trust_id, **payload.model_dump())
+    db.add(room)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="ROOM_ADDED",
+        entity_type="TrustRoom",
+        entity_id=room.id,
+        details=f"Added room {room.room_number} in {bldg.name} (capacity {room.bed_capacity})",
+    )
+    await db.commit()
+    await db.refresh(room)
+    return room
+
+
+@router.get("/trusts/{trust_id}/rooms", response_model=list[TrustRoomOut])
+async def list_trust_rooms(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustRoom]:
+    rows = (
+        await db.scalars(select(TrustRoom).where(TrustRoom.trust_id == trust_id).order_by(TrustRoom.room_number))
+    ).all()
+    return list(rows)
+
+
+@router.get("/trusts/{trust_id}/rooms/summary")
+async def get_trust_rooms_summary(trust_id: str, db: AsyncSession = Depends(get_db)):
+    bldgs = {
+        b.id: b
+        for b in (await db.scalars(select(TrustBuilding).where(TrustBuilding.trust_id == trust_id))).all()
+    }
+    rooms = (await db.scalars(select(TrustRoom).where(TrustRoom.trust_id == trust_id))).all()
+    room_payload = [
+        {
+            "id": r.id,
+            "building_code": bldgs[r.building_id].code if r.building_id in bldgs else r.building_id,
+            "building_name": bldgs[r.building_id].name if r.building_id in bldgs else "Building",
+            "room_number": r.room_number,
+            "floor": r.floor,
+            "room_type": r.room_type,
+            "bed_capacity": r.bed_capacity,
+            "occupied_beds": r.occupied_beds,
+        }
+        for r in rooms
+    ]
+    synced, summary = await summarize_rooms_via_superwiser(room_payload)
+    return {"superwiser_synced": synced, "summary": summary}
+
+
+@router.post("/trusts/{trust_id}/rooms/allocate")
+async def allocate_trust_room(
+    trust_id: str,
+    payload: RoomAllocateIn,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    bldg = await db.get(TrustBuilding, payload.building_id)
+    if not bldg or bldg.trust_id != trust_id:
+        raise HTTPException(status_code=404, detail="Building not found for this Trust")
+
+    rooms = (
+        await db.scalars(
+            select(TrustRoom).where(TrustRoom.trust_id == trust_id, TrustRoom.building_id == bldg.id)
+        )
+    ).all()
+    room_dicts = [
+        {
+            "id": r.id,
+            "room_number": r.room_number,
+            "floor": r.floor,
+            "room_type": r.room_type,
+            "bed_capacity": r.bed_capacity,
+            "occupied_beds": r.occupied_beds,
+        }
+        for r in rooms
+    ]
+    synced, result = await allocate_room_via_superwiser(
+        {
+            "occupant_id": payload.occupant_id,
+            "occupant_name": payload.occupant_name,
+            "gender": payload.gender,
+            "block_code": bldg.code,
+            "block_gender_type": bldg.gender_type,
+            "rooms": room_dicts,
+            "preferred_room_type": payload.preferred_room_type,
+        }
+    )
+
+    # TrustWise manages its own DB based on the directive returned by SuperWiser
+    if result.get("success") and result.get("db_sync_payload"):
+        directive = result["db_sync_payload"]["room_update_directive"]
+        target_room = next((r for r in rooms if r.room_number == directive["room_number"]), None)
+        if target_room is not None:
+            target_room.occupied_beds = int(directive["new_occupied_count"])
+            await record_audit_log(
+                db=db,
+                trust_id=trust_id,
+                actor=current_user,
+                action="ROOM_ALLOCATED",
+                entity_type="TrustRoom",
+                entity_id=target_room.id,
+                details=f"Allocated {payload.occupant_name} to {bldg.name} Room {target_room.room_number}",
+            )
+            await db.commit()
+
+    return {"superwiser_synced": synced, "result": result}
+
+
 @router.get("/trusts/{trust_id}/bills", response_model=list[TrustBillOut])
 async def list_trust_bills(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBill]:
     bills = (
@@ -658,6 +920,252 @@ async def update_bill_status(
     await db.commit()
     await db.refresh(bill)
     return bill
+
+
+@router.post("/trusts/{trust_id}/employees", response_model=TrustEmployeeOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_employee(
+    trust_id: str,
+    payload: TrustEmployeeCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustEmployee:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    _, kyc = await audit_employee_kyc_via_superwiser(payload.pan, payload.uan, payload.ifsc, payload.bank_account)
+    _, sal = await compute_salary_via_superwiser(payload.monthly_gross)
+
+    emp = TrustEmployee(
+        trust_id=trust_id,
+        employee_code=payload.employee_code.strip(),
+        full_name=payload.full_name.strip(),
+        designation=payload.designation,
+        department=payload.department,
+        pan=payload.pan,
+        uan=payload.uan,
+        ifsc=payload.ifsc,
+        bank_account=payload.bank_account,
+        monthly_gross=payload.monthly_gross,
+        net_in_hand_salary=float(sal.get("net_in_hand_salary", payload.monthly_gross)),
+        kyc_verified=bool(kyc.get("is_fully_compliant", False)),
+    )
+    db.add(emp)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="EMPLOYEE_ADDED",
+        entity_type="TrustEmployee",
+        entity_id=emp.id,
+        details=f"Added employee {emp.full_name} ({emp.employee_code}) · KYC Verified: {emp.kyc_verified}",
+    )
+    await db.commit()
+    await db.refresh(emp)
+    return emp
+
+
+@router.get("/trusts/{trust_id}/employees", response_model=list[TrustEmployeeOut])
+async def list_trust_employees(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustEmployee]:
+    rows = (
+        await db.scalars(
+            select(TrustEmployee).where(TrustEmployee.trust_id == trust_id).order_by(TrustEmployee.created_at.desc())
+        )
+    ).all()
+    return list(rows)
+
+
+@router.post("/employees/{employee_id}/payroll")
+async def run_employee_payroll(
+    employee_id: str,
+    payload: PayrollRunIn,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    emp = await db.get(TrustEmployee, employee_id)
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    synced, result = await run_payroll_via_superwiser(
+        {
+            "employee_id": emp.id,
+            "employee_code": emp.employee_code,
+            "employee_name": emp.full_name,
+            "payroll_month": payload.payroll_month,
+            "payroll_year": payload.payroll_year,
+            "monthly_gross": emp.monthly_gross,
+            "loss_of_pay_days": payload.loss_of_pay_days,
+            "tds_deduction": payload.tds_deduction,
+            "incentive_bonus": payload.incentive_bonus,
+        }
+    )
+    await record_audit_log(
+        db=db,
+        trust_id=emp.trust_id,
+        actor=current_user,
+        action="PAYROLL_COMPUTED",
+        entity_type="TrustEmployee",
+        entity_id=emp.id,
+        details=f"Computed payroll for {emp.full_name} ({payload.payroll_month}/{payload.payroll_year})",
+    )
+    await db.commit()
+    return {"superwiser_synced": synced, "payroll": result}
+
+
+@router.post("/trusts/{trust_id}/buildings", response_model=TrustBuildingOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_building(
+    trust_id: str,
+    payload: TrustBuildingCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustBuilding:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    bldg = TrustBuilding(trust_id=trust_id, **payload.model_dump())
+    db.add(bldg)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="BUILDING_ADDED",
+        entity_type="TrustBuilding",
+        entity_id=bldg.id,
+        details=f"Added building {bldg.name} ({bldg.code})",
+    )
+    await db.commit()
+    await db.refresh(bldg)
+    return bldg
+
+
+@router.get("/trusts/{trust_id}/buildings", response_model=list[TrustBuildingOut])
+async def list_trust_buildings(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBuilding]:
+    rows = (
+        await db.scalars(select(TrustBuilding).where(TrustBuilding.trust_id == trust_id).order_by(TrustBuilding.name))
+    ).all()
+    return list(rows)
+
+
+@router.post("/trusts/{trust_id}/rooms", response_model=TrustRoomOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_room(
+    trust_id: str,
+    payload: TrustRoomCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustRoom:
+    bldg = await db.get(TrustBuilding, payload.building_id)
+    if not bldg or bldg.trust_id != trust_id:
+        raise HTTPException(status_code=404, detail="Building not found for this Trust")
+
+    room = TrustRoom(trust_id=trust_id, **payload.model_dump())
+    db.add(room)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="ROOM_ADDED",
+        entity_type="TrustRoom",
+        entity_id=room.id,
+        details=f"Added room {room.room_number} in {bldg.name} (capacity {room.bed_capacity})",
+    )
+    await db.commit()
+    await db.refresh(room)
+    return room
+
+
+@router.get("/trusts/{trust_id}/rooms", response_model=list[TrustRoomOut])
+async def list_trust_rooms(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustRoom]:
+    rows = (
+        await db.scalars(select(TrustRoom).where(TrustRoom.trust_id == trust_id).order_by(TrustRoom.room_number))
+    ).all()
+    return list(rows)
+
+
+@router.get("/trusts/{trust_id}/rooms/summary")
+async def get_trust_rooms_summary(trust_id: str, db: AsyncSession = Depends(get_db)):
+    bldgs = {
+        b.id: b
+        for b in (await db.scalars(select(TrustBuilding).where(TrustBuilding.trust_id == trust_id))).all()
+    }
+    rooms = (await db.scalars(select(TrustRoom).where(TrustRoom.trust_id == trust_id))).all()
+    room_payload = [
+        {
+            "id": r.id,
+            "building_code": bldgs[r.building_id].code if r.building_id in bldgs else r.building_id,
+            "building_name": bldgs[r.building_id].name if r.building_id in bldgs else "Building",
+            "room_number": r.room_number,
+            "floor": r.floor,
+            "room_type": r.room_type,
+            "bed_capacity": r.bed_capacity,
+            "occupied_beds": r.occupied_beds,
+        }
+        for r in rooms
+    ]
+    synced, summary = await summarize_rooms_via_superwiser(room_payload)
+    return {"superwiser_synced": synced, "summary": summary}
+
+
+@router.post("/trusts/{trust_id}/rooms/allocate")
+async def allocate_trust_room(
+    trust_id: str,
+    payload: RoomAllocateIn,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    bldg = await db.get(TrustBuilding, payload.building_id)
+    if not bldg or bldg.trust_id != trust_id:
+        raise HTTPException(status_code=404, detail="Building not found for this Trust")
+
+    rooms = (
+        await db.scalars(
+            select(TrustRoom).where(TrustRoom.trust_id == trust_id, TrustRoom.building_id == bldg.id)
+        )
+    ).all()
+    room_dicts = [
+        {
+            "id": r.id,
+            "room_number": r.room_number,
+            "floor": r.floor,
+            "room_type": r.room_type,
+            "bed_capacity": r.bed_capacity,
+            "occupied_beds": r.occupied_beds,
+        }
+        for r in rooms
+    ]
+    synced, result = await allocate_room_via_superwiser(
+        {
+            "occupant_id": payload.occupant_id,
+            "occupant_name": payload.occupant_name,
+            "gender": payload.gender,
+            "block_code": bldg.code,
+            "block_gender_type": bldg.gender_type,
+            "rooms": room_dicts,
+            "preferred_room_type": payload.preferred_room_type,
+        }
+    )
+
+    # TrustWise manages its own DB based on the directive returned by SuperWiser
+    if result.get("success") and result.get("db_sync_payload"):
+        directive = result["db_sync_payload"]["room_update_directive"]
+        target_room = next((r for r in rooms if r.room_number == directive["room_number"]), None)
+        if target_room is not None:
+            target_room.occupied_beds = int(directive["new_occupied_count"])
+            await record_audit_log(
+                db=db,
+                trust_id=trust_id,
+                actor=current_user,
+                action="ROOM_ALLOCATED",
+                entity_type="TrustRoom",
+                entity_id=target_room.id,
+                details=f"Allocated {payload.occupant_name} to {bldg.name} Room {target_room.room_number}",
+            )
+            await db.commit()
+
+    return {"superwiser_synced": synced, "result": result}
 
 
 @router.get("/documents", response_model=list[DocumentManifestOut])
@@ -860,6 +1368,252 @@ async def create_trust_bill(
     return bill
 
 
+@router.post("/trusts/{trust_id}/employees", response_model=TrustEmployeeOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_employee(
+    trust_id: str,
+    payload: TrustEmployeeCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustEmployee:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    _, kyc = await audit_employee_kyc_via_superwiser(payload.pan, payload.uan, payload.ifsc, payload.bank_account)
+    _, sal = await compute_salary_via_superwiser(payload.monthly_gross)
+
+    emp = TrustEmployee(
+        trust_id=trust_id,
+        employee_code=payload.employee_code.strip(),
+        full_name=payload.full_name.strip(),
+        designation=payload.designation,
+        department=payload.department,
+        pan=payload.pan,
+        uan=payload.uan,
+        ifsc=payload.ifsc,
+        bank_account=payload.bank_account,
+        monthly_gross=payload.monthly_gross,
+        net_in_hand_salary=float(sal.get("net_in_hand_salary", payload.monthly_gross)),
+        kyc_verified=bool(kyc.get("is_fully_compliant", False)),
+    )
+    db.add(emp)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="EMPLOYEE_ADDED",
+        entity_type="TrustEmployee",
+        entity_id=emp.id,
+        details=f"Added employee {emp.full_name} ({emp.employee_code}) · KYC Verified: {emp.kyc_verified}",
+    )
+    await db.commit()
+    await db.refresh(emp)
+    return emp
+
+
+@router.get("/trusts/{trust_id}/employees", response_model=list[TrustEmployeeOut])
+async def list_trust_employees(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustEmployee]:
+    rows = (
+        await db.scalars(
+            select(TrustEmployee).where(TrustEmployee.trust_id == trust_id).order_by(TrustEmployee.created_at.desc())
+        )
+    ).all()
+    return list(rows)
+
+
+@router.post("/employees/{employee_id}/payroll")
+async def run_employee_payroll(
+    employee_id: str,
+    payload: PayrollRunIn,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    emp = await db.get(TrustEmployee, employee_id)
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    synced, result = await run_payroll_via_superwiser(
+        {
+            "employee_id": emp.id,
+            "employee_code": emp.employee_code,
+            "employee_name": emp.full_name,
+            "payroll_month": payload.payroll_month,
+            "payroll_year": payload.payroll_year,
+            "monthly_gross": emp.monthly_gross,
+            "loss_of_pay_days": payload.loss_of_pay_days,
+            "tds_deduction": payload.tds_deduction,
+            "incentive_bonus": payload.incentive_bonus,
+        }
+    )
+    await record_audit_log(
+        db=db,
+        trust_id=emp.trust_id,
+        actor=current_user,
+        action="PAYROLL_COMPUTED",
+        entity_type="TrustEmployee",
+        entity_id=emp.id,
+        details=f"Computed payroll for {emp.full_name} ({payload.payroll_month}/{payload.payroll_year})",
+    )
+    await db.commit()
+    return {"superwiser_synced": synced, "payroll": result}
+
+
+@router.post("/trusts/{trust_id}/buildings", response_model=TrustBuildingOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_building(
+    trust_id: str,
+    payload: TrustBuildingCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustBuilding:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    bldg = TrustBuilding(trust_id=trust_id, **payload.model_dump())
+    db.add(bldg)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="BUILDING_ADDED",
+        entity_type="TrustBuilding",
+        entity_id=bldg.id,
+        details=f"Added building {bldg.name} ({bldg.code})",
+    )
+    await db.commit()
+    await db.refresh(bldg)
+    return bldg
+
+
+@router.get("/trusts/{trust_id}/buildings", response_model=list[TrustBuildingOut])
+async def list_trust_buildings(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBuilding]:
+    rows = (
+        await db.scalars(select(TrustBuilding).where(TrustBuilding.trust_id == trust_id).order_by(TrustBuilding.name))
+    ).all()
+    return list(rows)
+
+
+@router.post("/trusts/{trust_id}/rooms", response_model=TrustRoomOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_room(
+    trust_id: str,
+    payload: TrustRoomCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustRoom:
+    bldg = await db.get(TrustBuilding, payload.building_id)
+    if not bldg or bldg.trust_id != trust_id:
+        raise HTTPException(status_code=404, detail="Building not found for this Trust")
+
+    room = TrustRoom(trust_id=trust_id, **payload.model_dump())
+    db.add(room)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="ROOM_ADDED",
+        entity_type="TrustRoom",
+        entity_id=room.id,
+        details=f"Added room {room.room_number} in {bldg.name} (capacity {room.bed_capacity})",
+    )
+    await db.commit()
+    await db.refresh(room)
+    return room
+
+
+@router.get("/trusts/{trust_id}/rooms", response_model=list[TrustRoomOut])
+async def list_trust_rooms(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustRoom]:
+    rows = (
+        await db.scalars(select(TrustRoom).where(TrustRoom.trust_id == trust_id).order_by(TrustRoom.room_number))
+    ).all()
+    return list(rows)
+
+
+@router.get("/trusts/{trust_id}/rooms/summary")
+async def get_trust_rooms_summary(trust_id: str, db: AsyncSession = Depends(get_db)):
+    bldgs = {
+        b.id: b
+        for b in (await db.scalars(select(TrustBuilding).where(TrustBuilding.trust_id == trust_id))).all()
+    }
+    rooms = (await db.scalars(select(TrustRoom).where(TrustRoom.trust_id == trust_id))).all()
+    room_payload = [
+        {
+            "id": r.id,
+            "building_code": bldgs[r.building_id].code if r.building_id in bldgs else r.building_id,
+            "building_name": bldgs[r.building_id].name if r.building_id in bldgs else "Building",
+            "room_number": r.room_number,
+            "floor": r.floor,
+            "room_type": r.room_type,
+            "bed_capacity": r.bed_capacity,
+            "occupied_beds": r.occupied_beds,
+        }
+        for r in rooms
+    ]
+    synced, summary = await summarize_rooms_via_superwiser(room_payload)
+    return {"superwiser_synced": synced, "summary": summary}
+
+
+@router.post("/trusts/{trust_id}/rooms/allocate")
+async def allocate_trust_room(
+    trust_id: str,
+    payload: RoomAllocateIn,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    bldg = await db.get(TrustBuilding, payload.building_id)
+    if not bldg or bldg.trust_id != trust_id:
+        raise HTTPException(status_code=404, detail="Building not found for this Trust")
+
+    rooms = (
+        await db.scalars(
+            select(TrustRoom).where(TrustRoom.trust_id == trust_id, TrustRoom.building_id == bldg.id)
+        )
+    ).all()
+    room_dicts = [
+        {
+            "id": r.id,
+            "room_number": r.room_number,
+            "floor": r.floor,
+            "room_type": r.room_type,
+            "bed_capacity": r.bed_capacity,
+            "occupied_beds": r.occupied_beds,
+        }
+        for r in rooms
+    ]
+    synced, result = await allocate_room_via_superwiser(
+        {
+            "occupant_id": payload.occupant_id,
+            "occupant_name": payload.occupant_name,
+            "gender": payload.gender,
+            "block_code": bldg.code,
+            "block_gender_type": bldg.gender_type,
+            "rooms": room_dicts,
+            "preferred_room_type": payload.preferred_room_type,
+        }
+    )
+
+    # TrustWise manages its own DB based on the directive returned by SuperWiser
+    if result.get("success") and result.get("db_sync_payload"):
+        directive = result["db_sync_payload"]["room_update_directive"]
+        target_room = next((r for r in rooms if r.room_number == directive["room_number"]), None)
+        if target_room is not None:
+            target_room.occupied_beds = int(directive["new_occupied_count"])
+            await record_audit_log(
+                db=db,
+                trust_id=trust_id,
+                actor=current_user,
+                action="ROOM_ALLOCATED",
+                entity_type="TrustRoom",
+                entity_id=target_room.id,
+                details=f"Allocated {payload.occupant_name} to {bldg.name} Room {target_room.room_number}",
+            )
+            await db.commit()
+
+    return {"superwiser_synced": synced, "result": result}
+
+
 @router.get("/trusts/{trust_id}/bills", response_model=list[TrustBillOut])
 async def list_trust_bills(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBill]:
     bills = (
@@ -894,4 +1648,250 @@ async def update_bill_status(
     await db.commit()
     await db.refresh(bill)
     return bill
+
+
+@router.post("/trusts/{trust_id}/employees", response_model=TrustEmployeeOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_employee(
+    trust_id: str,
+    payload: TrustEmployeeCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustEmployee:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    _, kyc = await audit_employee_kyc_via_superwiser(payload.pan, payload.uan, payload.ifsc, payload.bank_account)
+    _, sal = await compute_salary_via_superwiser(payload.monthly_gross)
+
+    emp = TrustEmployee(
+        trust_id=trust_id,
+        employee_code=payload.employee_code.strip(),
+        full_name=payload.full_name.strip(),
+        designation=payload.designation,
+        department=payload.department,
+        pan=payload.pan,
+        uan=payload.uan,
+        ifsc=payload.ifsc,
+        bank_account=payload.bank_account,
+        monthly_gross=payload.monthly_gross,
+        net_in_hand_salary=float(sal.get("net_in_hand_salary", payload.monthly_gross)),
+        kyc_verified=bool(kyc.get("is_fully_compliant", False)),
+    )
+    db.add(emp)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="EMPLOYEE_ADDED",
+        entity_type="TrustEmployee",
+        entity_id=emp.id,
+        details=f"Added employee {emp.full_name} ({emp.employee_code}) · KYC Verified: {emp.kyc_verified}",
+    )
+    await db.commit()
+    await db.refresh(emp)
+    return emp
+
+
+@router.get("/trusts/{trust_id}/employees", response_model=list[TrustEmployeeOut])
+async def list_trust_employees(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustEmployee]:
+    rows = (
+        await db.scalars(
+            select(TrustEmployee).where(TrustEmployee.trust_id == trust_id).order_by(TrustEmployee.created_at.desc())
+        )
+    ).all()
+    return list(rows)
+
+
+@router.post("/employees/{employee_id}/payroll")
+async def run_employee_payroll(
+    employee_id: str,
+    payload: PayrollRunIn,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    emp = await db.get(TrustEmployee, employee_id)
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    synced, result = await run_payroll_via_superwiser(
+        {
+            "employee_id": emp.id,
+            "employee_code": emp.employee_code,
+            "employee_name": emp.full_name,
+            "payroll_month": payload.payroll_month,
+            "payroll_year": payload.payroll_year,
+            "monthly_gross": emp.monthly_gross,
+            "loss_of_pay_days": payload.loss_of_pay_days,
+            "tds_deduction": payload.tds_deduction,
+            "incentive_bonus": payload.incentive_bonus,
+        }
+    )
+    await record_audit_log(
+        db=db,
+        trust_id=emp.trust_id,
+        actor=current_user,
+        action="PAYROLL_COMPUTED",
+        entity_type="TrustEmployee",
+        entity_id=emp.id,
+        details=f"Computed payroll for {emp.full_name} ({payload.payroll_month}/{payload.payroll_year})",
+    )
+    await db.commit()
+    return {"superwiser_synced": synced, "payroll": result}
+
+
+@router.post("/trusts/{trust_id}/buildings", response_model=TrustBuildingOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_building(
+    trust_id: str,
+    payload: TrustBuildingCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustBuilding:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    bldg = TrustBuilding(trust_id=trust_id, **payload.model_dump())
+    db.add(bldg)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="BUILDING_ADDED",
+        entity_type="TrustBuilding",
+        entity_id=bldg.id,
+        details=f"Added building {bldg.name} ({bldg.code})",
+    )
+    await db.commit()
+    await db.refresh(bldg)
+    return bldg
+
+
+@router.get("/trusts/{trust_id}/buildings", response_model=list[TrustBuildingOut])
+async def list_trust_buildings(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBuilding]:
+    rows = (
+        await db.scalars(select(TrustBuilding).where(TrustBuilding.trust_id == trust_id).order_by(TrustBuilding.name))
+    ).all()
+    return list(rows)
+
+
+@router.post("/trusts/{trust_id}/rooms", response_model=TrustRoomOut, status_code=status.HTTP_201_CREATED)
+async def create_trust_room(
+    trust_id: str,
+    payload: TrustRoomCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrustRoom:
+    bldg = await db.get(TrustBuilding, payload.building_id)
+    if not bldg or bldg.trust_id != trust_id:
+        raise HTTPException(status_code=404, detail="Building not found for this Trust")
+
+    room = TrustRoom(trust_id=trust_id, **payload.model_dump())
+    db.add(room)
+    await db.flush()
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="ROOM_ADDED",
+        entity_type="TrustRoom",
+        entity_id=room.id,
+        details=f"Added room {room.room_number} in {bldg.name} (capacity {room.bed_capacity})",
+    )
+    await db.commit()
+    await db.refresh(room)
+    return room
+
+
+@router.get("/trusts/{trust_id}/rooms", response_model=list[TrustRoomOut])
+async def list_trust_rooms(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustRoom]:
+    rows = (
+        await db.scalars(select(TrustRoom).where(TrustRoom.trust_id == trust_id).order_by(TrustRoom.room_number))
+    ).all()
+    return list(rows)
+
+
+@router.get("/trusts/{trust_id}/rooms/summary")
+async def get_trust_rooms_summary(trust_id: str, db: AsyncSession = Depends(get_db)):
+    bldgs = {
+        b.id: b
+        for b in (await db.scalars(select(TrustBuilding).where(TrustBuilding.trust_id == trust_id))).all()
+    }
+    rooms = (await db.scalars(select(TrustRoom).where(TrustRoom.trust_id == trust_id))).all()
+    room_payload = [
+        {
+            "id": r.id,
+            "building_code": bldgs[r.building_id].code if r.building_id in bldgs else r.building_id,
+            "building_name": bldgs[r.building_id].name if r.building_id in bldgs else "Building",
+            "room_number": r.room_number,
+            "floor": r.floor,
+            "room_type": r.room_type,
+            "bed_capacity": r.bed_capacity,
+            "occupied_beds": r.occupied_beds,
+        }
+        for r in rooms
+    ]
+    synced, summary = await summarize_rooms_via_superwiser(room_payload)
+    return {"superwiser_synced": synced, "summary": summary}
+
+
+@router.post("/trusts/{trust_id}/rooms/allocate")
+async def allocate_trust_room(
+    trust_id: str,
+    payload: RoomAllocateIn,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    bldg = await db.get(TrustBuilding, payload.building_id)
+    if not bldg or bldg.trust_id != trust_id:
+        raise HTTPException(status_code=404, detail="Building not found for this Trust")
+
+    rooms = (
+        await db.scalars(
+            select(TrustRoom).where(TrustRoom.trust_id == trust_id, TrustRoom.building_id == bldg.id)
+        )
+    ).all()
+    room_dicts = [
+        {
+            "id": r.id,
+            "room_number": r.room_number,
+            "floor": r.floor,
+            "room_type": r.room_type,
+            "bed_capacity": r.bed_capacity,
+            "occupied_beds": r.occupied_beds,
+        }
+        for r in rooms
+    ]
+    synced, result = await allocate_room_via_superwiser(
+        {
+            "occupant_id": payload.occupant_id,
+            "occupant_name": payload.occupant_name,
+            "gender": payload.gender,
+            "block_code": bldg.code,
+            "block_gender_type": bldg.gender_type,
+            "rooms": room_dicts,
+            "preferred_room_type": payload.preferred_room_type,
+        }
+    )
+
+    # TrustWise manages its own DB based on the directive returned by SuperWiser
+    if result.get("success") and result.get("db_sync_payload"):
+        directive = result["db_sync_payload"]["room_update_directive"]
+        target_room = next((r for r in rooms if r.room_number == directive["room_number"]), None)
+        if target_room is not None:
+            target_room.occupied_beds = int(directive["new_occupied_count"])
+            await record_audit_log(
+                db=db,
+                trust_id=trust_id,
+                actor=current_user,
+                action="ROOM_ALLOCATED",
+                entity_type="TrustRoom",
+                entity_id=target_room.id,
+                details=f"Allocated {payload.occupant_name} to {bldg.name} Room {target_room.room_number}",
+            )
+            await db.commit()
+
+    return {"superwiser_synced": synced, "result": result}
 

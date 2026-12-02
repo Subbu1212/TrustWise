@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
+  BedDouble,
+  Briefcase,
   Building2,
   ClipboardCheck,
   Download,
@@ -21,30 +23,42 @@ import {
   X,
 } from "lucide-react";
 import {
+  allocateRoom,
   AuditLog,
   AuthSession,
   ComplianceRecord,
+  createBuilding,
   createCompliance,
+  createEmployee,
+  createRoom,
   createTrustBill,
   createUser,
   DashboardSummary,
   DocumentManifest,
   fetchAuditLogs,
   fetchBills,
+  fetchBuildings,
   fetchCompliance,
   fetchDashboardSummary,
   fetchDocuments,
+  fetchEmployees,
   fetchInventory,
   fetchPeers,
+  fetchRooms,
+  fetchRoomsSummary,
   fetchUsers,
   InventoryItem,
   logout,
   PeerNode,
   ReorderAlert,
   requestTransferToken,
+  RoomOccupancySummary,
   solveInventoryReorder,
   toggleUserStatus,
   TrustBill,
+  TrustBuilding,
+  TrustEmployee,
+  TrustRoom,
   TrustUser,
   updateBillStatus,
   uploadDocumentLocally,
@@ -52,7 +66,16 @@ import {
   UserRole,
 } from "@/lib/trustwiseApi";
 
-type NavSection = "dashboard" | "documents" | "bills" | "inventory" | "compliance" | "users" | "audit";
+type NavSection =
+  | "dashboard"
+  | "documents"
+  | "bills"
+  | "inventory"
+  | "employees"
+  | "rooms"
+  | "compliance"
+  | "users"
+  | "audit";
 
 interface TrustErpShellProps {
   session: AuthSession;
@@ -75,6 +98,24 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
   const [users, setUsers] = useState<TrustUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [auditActorFilter, setAuditActorFilter] = useState<string>("");
+
+  const [employees, setEmployees] = useState<TrustEmployee[]>([]);
+  const [buildings, setBuildings] = useState<TrustBuilding[]>([]);
+  const [rooms, setRooms] = useState<TrustRoom[]>([]);
+  const [roomSummary, setRoomSummary] = useState<RoomOccupancySummary | null>(null);
+
+  const [empCode, setEmpCode] = useState("");
+  const [empName, setEmpName] = useState("");
+  const [empDesig, setEmpDesig] = useState("Staff");
+  const [empPan, setEmpPan] = useState("");
+  const [empGross, setEmpGross] = useState("25000");
+
+  const [bldgCode, setBldgCode] = useState("");
+  const [bldgName, setBldgName] = useState("");
+  const [roomBldgId, setRoomBldgId] = useState("");
+  const [roomNumber, setRoomNumber] = useState("");
+  const [roomCap, setRoomCap] = useState("2");
+  const [allocGuest, setAllocGuest] = useState("");
 
   const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -118,7 +159,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
 
   const refreshAll = useCallback(async () => {
     try {
-      const [sum, docs, prs, bls, inv, comp, usrs, logs] = await Promise.all([
+      const [sum, docs, prs, bls, inv, comp, usrs, logs, emps, bldgs, rms, rsum] = await Promise.all([
         fetchDashboardSummary(token),
         fetchDocuments(trust.id),
         fetchPeers(trust.id),
@@ -127,6 +168,10 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
         fetchCompliance(trust.id),
         fetchUsers(token),
         fetchAuditLogs(token, auditActorFilter || undefined),
+        fetchEmployees(trust.id),
+        fetchBuildings(trust.id),
+        fetchRooms(trust.id),
+        fetchRoomsSummary(trust.id),
       ]);
       setSummary(sum);
       setDocuments(docs);
@@ -136,10 +181,15 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
       setCompliance(comp);
       setUsers(usrs);
       setAuditLogs(logs);
+      setEmployees(emps);
+      setBuildings(bldgs);
+      setRooms(rms);
+      setRoomSummary(rsum.summary);
+      if (bldgs.length > 0 && !roomBldgId) setRoomBldgId(bldgs[0].id);
     } catch (err) {
       notify("err", err instanceof Error ? err.message : "Failed to refresh data");
     }
-  }, [token, trust.id, auditActorFilter]);
+  }, [token, trust.id, auditActorFilter, roomBldgId]);
 
   useEffect(() => {
     void refreshAll();
@@ -308,11 +358,99 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
     }
   }
 
+  async function handleCreateEmployee(e: React.FormEvent) {
+    e.preventDefault();
+    if (!empCode || !empName) return;
+    setBusy(true);
+    try {
+      await createEmployee(token, trust.id, {
+        employee_code: empCode,
+        full_name: empName,
+        designation: empDesig,
+        department: "Operations",
+        pan: empPan || undefined,
+        monthly_gross: Number(empGross),
+      });
+      setEmpCode("");
+      setEmpName("");
+      setEmpPan("");
+      notify("ok", "Employee added and statutory salary computed.");
+      await refreshAll();
+    } catch (err) {
+      notify("err", err instanceof Error ? err.message : "Failed to add employee");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateBuilding(e: React.FormEvent) {
+    e.preventDefault();
+    if (!bldgCode || !bldgName) return;
+    setBusy(true);
+    try {
+      const b = await createBuilding(token, trust.id, { code: bldgCode, name: bldgName, gender_type: "Universal" });
+      setBldgCode("");
+      setBldgName("");
+      setRoomBldgId(b.id);
+      notify("ok", `Building ${b.name} added.`);
+      await refreshAll();
+    } catch (err) {
+      notify("err", err instanceof Error ? err.message : "Failed to add building");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateRoom(e: React.FormEvent) {
+    e.preventDefault();
+    if (!roomBldgId || !roomNumber) return;
+    setBusy(true);
+    try {
+      await createRoom(token, trust.id, {
+        building_id: roomBldgId,
+        room_number: roomNumber,
+        floor: 1,
+        room_type: "Double",
+        bed_capacity: Number(roomCap),
+        occupied_beds: 0,
+      });
+      setRoomNumber("");
+      notify("ok", "Room added.");
+      await refreshAll();
+    } catch (err) {
+      notify("err", err instanceof Error ? err.message : "Failed to add room");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAllocateRoom(e: React.FormEvent) {
+    e.preventDefault();
+    if (!roomBldgId || !allocGuest) return;
+    setBusy(true);
+    try {
+      const res = await allocateRoom(token, trust.id, {
+        building_id: roomBldgId,
+        occupant_id: `occ-${Date.now()}`,
+        occupant_name: allocGuest,
+      });
+      setAllocGuest("");
+      notify(res.result.success ? "ok" : "err", res.result.message);
+      await refreshAll();
+    } catch (err) {
+      notify("err", err instanceof Error ? err.message : "Allocation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const navItems: { id: NavSection; label: string; icon: React.ReactNode; adminOnly?: boolean }[] = [
     { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: "documents", label: "Documents", icon: <FileText className="h-4 w-4" /> },
     { id: "bills", label: "Bills & Expenses", icon: <Receipt className="h-4 w-4" /> },
     { id: "inventory", label: "Inventory", icon: <Package className="h-4 w-4" /> },
+    { id: "employees", label: "Employees", icon: <Briefcase className="h-4 w-4" /> },
+    { id: "rooms", label: "Buildings & Rooms", icon: <BedDouble className="h-4 w-4" /> },
     { id: "compliance", label: "Compliance", icon: <ClipboardCheck className="h-4 w-4" /> },
     { id: "users", label: "Users & Access", icon: <Users className="h-4 w-4" />, adminOnly: true },
     { id: "audit", label: "Activity Log", icon: <Activity className="h-4 w-4" /> },
@@ -323,6 +461,8 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
     documents: "Trust Document Vault",
     bills: "Bills & Vendor Expenses",
     inventory: "Inventory & Supplies",
+    employees: "Employees & Payroll",
+    rooms: "Buildings & Room Management",
     compliance: "Statutory Compliance (12A / 80G / FCRA)",
     users: "Users & Role Management",
     audit: "Admin & Staff Activity Log",
@@ -961,6 +1101,270 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
                         <td className="px-4 py-3 font-semibold">{it.current_stock}</td>
                         <td className="px-4 py-3 text-slate-600">{it.min_reorder_level}</td>
                         <td className="px-4 py-3 text-slate-700">₹{it.unit_cost.toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* EMPLOYEES */}
+          {section === "employees" && (
+            <div className="space-y-6">
+              <form
+                onSubmit={(e) => void handleCreateEmployee(e)}
+                className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+              >
+                <h2 className="mb-3 text-sm font-bold text-slate-900">Add Employee</h2>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-6">
+                  <input
+                    required
+                    value={empCode}
+                    onChange={(e) => setEmpCode(e.target.value)}
+                    placeholder="Code (EMP-01)"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <input
+                    required
+                    value={empName}
+                    onChange={(e) => setEmpName(e.target.value)}
+                    placeholder="Full Name"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <input
+                    value={empDesig}
+                    onChange={(e) => setEmpDesig(e.target.value)}
+                    placeholder="Designation"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <input
+                    value={empPan}
+                    onChange={(e) => setEmpPan(e.target.value)}
+                    placeholder="PAN (optional)"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <input
+                    required
+                    type="number"
+                    value={empGross}
+                    onChange={(e) => setEmpGross(e.target.value)}
+                    placeholder="Monthly Gross (₹)"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+                  >
+                    + Add Employee
+                  </button>
+                </div>
+              </form>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Code</th>
+                      <th className="px-4 py-3">Name &amp; Role</th>
+                      <th className="px-4 py-3">Gross Salary</th>
+                      <th className="px-4 py-3">Net In-Hand</th>
+                      <th className="px-4 py-3">KYC Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {employees.map((emp) => (
+                      <tr key={emp.id}>
+                        <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-700">
+                          {emp.employee_code}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900">{emp.full_name}</div>
+                          <div className="text-xs text-slate-500">{emp.designation}</div>
+                        </td>
+                        <td className="px-4 py-3">₹{emp.monthly_gross.toLocaleString("en-IN")}</td>
+                        <td className="px-4 py-3 font-semibold text-slate-900">
+                          ₹{emp.net_in_hand_salary.toLocaleString("en-IN")}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                              emp.kyc_verified ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {emp.kyc_verified ? "KYC Verified" : "Pending KYC"}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* BUILDINGS & ROOMS */}
+          {section === "rooms" && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <KpiCard
+                  label="Buildings"
+                  value={String(roomSummary?.total_buildings ?? 0)}
+                  sub="Active wings"
+                  icon={<Building2 className="h-5 w-5 text-indigo-600" />}
+                  accent="bg-indigo-50"
+                />
+                <KpiCard
+                  label="Occupied Rooms"
+                  value={String((roomSummary?.occupied_rooms ?? 0) + (roomSummary?.partially_occupied_rooms ?? 0))}
+                  sub={`of ${roomSummary?.total_rooms ?? 0} total rooms`}
+                  icon={<BedDouble className="h-5 w-5 text-rose-600" />}
+                  accent="bg-rose-50"
+                />
+                <KpiCard
+                  label="Unoccupied Rooms"
+                  value={String(roomSummary?.unoccupied_rooms ?? 0)}
+                  sub={`${roomSummary?.vacant_beds ?? 0} vacant beds`}
+                  icon={<BedDouble className="h-5 w-5 text-emerald-600" />}
+                  accent="bg-emerald-50"
+                />
+                <KpiCard
+                  label="Occupancy Rate"
+                  value={`${roomSummary?.occupancy_rate_pct ?? 0}%`}
+                  sub={`${roomSummary?.occupied_beds ?? 0}/${roomSummary?.total_beds ?? 0} beds`}
+                  icon={<Activity className="h-5 w-5 text-amber-600" />}
+                  accent="bg-amber-50"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+                <form
+                  onSubmit={(e) => void handleCreateBuilding(e)}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
+                >
+                  <h2 className="text-sm font-bold text-slate-900">Add Building / Wing</h2>
+                  <input
+                    required
+                    value={bldgCode}
+                    onChange={(e) => setBldgCode(e.target.value)}
+                    placeholder="Code (e.g. WING-A)"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <input
+                    required
+                    value={bldgName}
+                    onChange={(e) => setBldgName(e.target.value)}
+                    placeholder="Building Name"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+                  >
+                    + Add Building
+                  </button>
+                </form>
+
+                <form
+                  onSubmit={(e) => void handleCreateRoom(e)}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
+                >
+                  <h2 className="text-sm font-bold text-slate-900">Add Room</h2>
+                  <select
+                    value={roomBldgId}
+                    onChange={(e) => setRoomBldgId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  >
+                    {buildings.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      required
+                      value={roomNumber}
+                      onChange={(e) => setRoomNumber(e.target.value)}
+                      placeholder="Room # (101)"
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={roomCap}
+                      onChange={(e) => setRoomCap(e.target.value)}
+                      placeholder="Beds"
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+                  >
+                    + Add Room
+                  </button>
+                </form>
+
+                <form
+                  onSubmit={(e) => void handleAllocateRoom(e)}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
+                >
+                  <h2 className="text-sm font-bold text-slate-900">Allocate Bed / Room</h2>
+                  <select
+                    value={roomBldgId}
+                    onChange={(e) => setRoomBldgId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  >
+                    {buildings.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    required
+                    value={allocGuest}
+                    onChange={(e) => setAllocGuest(e.target.value)}
+                    placeholder="Resident / Guest Name"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+                  >
+                    Allocate Room
+                  </button>
+                </form>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Building</th>
+                      <th className="px-4 py-3">Total Rooms</th>
+                      <th className="px-4 py-3">Occupied</th>
+                      <th className="px-4 py-3">Unoccupied</th>
+                      <th className="px-4 py-3">Vacant Beds</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(roomSummary?.buildings ?? []).map((b) => (
+                      <tr key={b.building_code}>
+                        <td className="px-4 py-3 font-semibold text-slate-900">
+                          {b.building_name} <span className="font-mono text-xs text-slate-500">({b.building_code})</span>
+                        </td>
+                        <td className="px-4 py-3">{b.total_rooms}</td>
+                        <td className="px-4 py-3 text-rose-600 font-semibold">
+                          {b.occupied_rooms + b.partially_occupied_rooms}
+                        </td>
+                        <td className="px-4 py-3 text-emerald-600 font-semibold">{b.unoccupied_rooms}</td>
+                        <td className="px-4 py-3">{b.vacant_beds}</td>
                       </tr>
                     ))}
                   </tbody>

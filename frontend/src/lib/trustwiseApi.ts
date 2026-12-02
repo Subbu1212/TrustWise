@@ -155,6 +155,68 @@ export interface TrustBill {
   created_at: string;
 }
 
+export interface TrustEmployee {
+  id: string;
+  trust_id: string;
+  employee_code: string;
+  full_name: string;
+  designation: string;
+  department: string;
+  pan?: string | null;
+  uan?: string | null;
+  ifsc?: string | null;
+  monthly_gross: number;
+  net_in_hand_salary: number;
+  kyc_verified: boolean;
+  created_at: string;
+}
+
+export interface TrustBuilding {
+  id: string;
+  trust_id: string;
+  code: string;
+  name: string;
+  gender_type: string;
+  created_at: string;
+}
+
+export interface TrustRoom {
+  id: string;
+  trust_id: string;
+  building_id: string;
+  room_number: string;
+  floor: number;
+  room_type: string;
+  bed_capacity: number;
+  occupied_beds: number;
+  created_at: string;
+}
+
+export interface BuildingOccupancyDetail {
+  building_code: string;
+  building_name: string;
+  total_rooms: number;
+  occupied_rooms: number;
+  partially_occupied_rooms: number;
+  unoccupied_rooms: number;
+  total_beds: number;
+  occupied_beds: number;
+  vacant_beds: number;
+}
+
+export interface RoomOccupancySummary {
+  total_buildings: number;
+  total_rooms: number;
+  occupied_rooms: number;
+  partially_occupied_rooms: number;
+  unoccupied_rooms: number;
+  total_beds: number;
+  occupied_beds: number;
+  vacant_beds: number;
+  occupancy_rate_pct: number;
+  buildings: BuildingOccupancyDetail[];
+}
+
 function authHeaders(token: string, extra?: Record<string, string>): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
@@ -399,5 +461,102 @@ export async function updateBillStatus(
     body: JSON.stringify({ status }),
   });
   if (!res.ok) throw await parseError(res, "Failed to update bill status");
+  return res.json();
+}
+
+export async function fetchEmployees(trustId: string): Promise<TrustEmployee[]> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/employees`);
+  if (!res.ok) throw await parseError(res, "Failed to load employees");
+  return res.json();
+}
+
+export async function createEmployee(
+  token: string,
+  trustId: string,
+  payload: {
+    employee_code: string;
+    full_name: string;
+    designation: string;
+    department: string;
+    pan?: string;
+    uan?: string;
+    ifsc?: string;
+    bank_account?: string;
+    monthly_gross: number;
+  }
+): Promise<TrustEmployee> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/employees`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await parseError(res, "Failed to add employee");
+  return res.json();
+}
+
+export async function fetchBuildings(trustId: string): Promise<TrustBuilding[]> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/buildings`);
+  if (!res.ok) throw await parseError(res, "Failed to load buildings");
+  return res.json();
+}
+
+export async function createBuilding(
+  token: string,
+  trustId: string,
+  payload: { code: string; name: string; gender_type: string }
+): Promise<TrustBuilding> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/buildings`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await parseError(res, "Failed to add building");
+  return res.json();
+}
+
+export async function fetchRooms(trustId: string): Promise<TrustRoom[]> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/rooms`);
+  if (!res.ok) throw await parseError(res, "Failed to load rooms");
+  return res.json();
+}
+
+export async function createRoom(
+  token: string,
+  trustId: string,
+  payload: {
+    building_id: string;
+    room_number: string;
+    floor: number;
+    room_type: string;
+    bed_capacity: number;
+    occupied_beds: number;
+  }
+): Promise<TrustRoom> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/rooms`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await parseError(res, "Failed to add room");
+  return res.json();
+}
+
+export async function fetchRoomsSummary(trustId: string): Promise<{ superwiser_synced: boolean; summary: RoomOccupancySummary }> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/rooms/summary`);
+  if (!res.ok) throw await parseError(res, "Failed to load room summary");
+  return res.json();
+}
+
+export async function allocateRoom(
+  token: string,
+  trustId: string,
+  payload: { building_id: string; occupant_id: string; occupant_name: string; preferred_room_type?: string }
+): Promise<{ superwiser_synced: boolean; result: { success: boolean; message: string } }> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/rooms/allocate`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await parseError(res, "Failed to allocate room");
   return res.json();
 }
