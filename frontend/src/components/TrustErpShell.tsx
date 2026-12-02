@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   BedDouble,
+  BookOpen,
   Briefcase,
   Building2,
   ClipboardCheck,
@@ -30,6 +31,7 @@ import {
   createBuilding,
   createCompliance,
   createEmployee,
+  createJournalEntry,
   createRoom,
   createTrustBill,
   createUser,
@@ -43,11 +45,14 @@ import {
   fetchDocuments,
   fetchEmployees,
   fetchInventory,
+  fetchJournalEntries,
   fetchPeers,
   fetchRooms,
   fetchRoomsSummary,
   fetchUsers,
   InventoryItem,
+  JournalEntry,
+  JournalLine,
   logout,
   PeerNode,
   ReorderAlert,
@@ -70,6 +75,7 @@ type NavSection =
   | "dashboard"
   | "documents"
   | "bills"
+  | "journal"
   | "inventory"
   | "employees"
   | "rooms"
@@ -117,6 +123,15 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
   const [roomCap, setRoomCap] = useState("2");
   const [allocGuest, setAllocGuest] = useState("");
 
+  const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
+  const [jeDate, setJeDate] = useState("2026-12-02");
+  const [jeNarration, setJeNarration] = useState("");
+  const [jeRef, setJeRef] = useState("");
+  const [jeLines, setJeLines] = useState<JournalLine[]>([
+    { account_name: "Bank - SBI", account_type: "ASSET", debit: 0, credit: 0 },
+    { account_name: "Donation Income (80G)", account_type: "INCOME", debit: 0, credit: 0 },
+  ]);
+
   const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -159,7 +174,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
 
   const refreshAll = useCallback(async () => {
     try {
-      const [sum, docs, prs, bls, inv, comp, usrs, logs, emps, bldgs, rms, rsum] = await Promise.all([
+      const [sum, docs, prs, bls, inv, comp, usrs, logs, emps, bldgs, rms, rsum, jes] = await Promise.all([
         fetchDashboardSummary(token),
         fetchDocuments(trust.id),
         fetchPeers(trust.id),
@@ -172,6 +187,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
         fetchBuildings(trust.id),
         fetchRooms(trust.id),
         fetchRoomsSummary(trust.id),
+        fetchJournalEntries(trust.id),
       ]);
       setSummary(sum);
       setDocuments(docs);
@@ -185,6 +201,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
       setBuildings(bldgs);
       setRooms(rms);
       setRoomSummary(rsum.summary);
+      setJournalEntries(jes);
       if (bldgs.length > 0 && !roomBldgId) setRoomBldgId(bldgs[0].id);
     } catch (err) {
       notify("err", err instanceof Error ? err.message : "Failed to refresh data");
@@ -444,10 +461,37 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
     }
   }
 
+  async function handlePostJournalEntry(e: React.FormEvent) {
+    e.preventDefault();
+    if (!jeNarration) return;
+    setBusy(true);
+    try {
+      const created = await createJournalEntry(token, trust.id, {
+        entry_date: jeDate,
+        narration: jeNarration,
+        reference_no: jeRef || undefined,
+        lines: jeLines,
+      });
+      setJeNarration("");
+      setJeRef("");
+      setJeLines([
+        { account_name: "Bank - SBI", account_type: "ASSET", debit: 0, credit: 0 },
+        { account_name: "Donation Income (80G)", account_type: "INCOME", debit: 0, credit: 0 },
+      ]);
+      notify("ok", `Posted ${created.entry_number} (₹${created.total_debit.toFixed(2)}).`);
+      await refreshAll();
+    } catch (err) {
+      notify("err", err instanceof Error ? err.message : "Failed to post journal entry");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const navItems: { id: NavSection; label: string; icon: React.ReactNode; adminOnly?: boolean }[] = [
     { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: "documents", label: "Documents", icon: <FileText className="h-4 w-4" /> },
     { id: "bills", label: "Bills & Expenses", icon: <Receipt className="h-4 w-4" /> },
+    { id: "journal", label: "Journal Entries", icon: <BookOpen className="h-4 w-4" /> },
     { id: "inventory", label: "Inventory", icon: <Package className="h-4 w-4" /> },
     { id: "employees", label: "Employees", icon: <Briefcase className="h-4 w-4" /> },
     { id: "rooms", label: "Buildings & Rooms", icon: <BedDouble className="h-4 w-4" /> },
@@ -460,6 +504,7 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
     dashboard: "Executive Dashboard",
     documents: "Trust Document Vault",
     bills: "Bills & Vendor Expenses",
+    journal: "General Journal Entries",
     inventory: "Inventory & Supplies",
     employees: "Employees & Payroll",
     rooms: "Buildings & Room Management",
@@ -1005,6 +1050,186 @@ export default function TrustErpShell({ session, onLogout }: TrustErpShellProps)
                             <option value="APPROVED">APPROVED</option>
                             <option value="PAID">PAID</option>
                           </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* JOURNAL ENTRIES */}
+          {section === "journal" && (
+            <div className="space-y-6">
+              <form
+                onSubmit={(e) => void handlePostJournalEntry(e)}
+                className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-slate-900">New General Journal Entry (Double-Entry)</h2>
+                  {(() => {
+                    const td = jeLines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
+                    const tc = jeLines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
+                    const balanced = td > 0 && Math.abs(td - tc) < 0.01;
+                    return (
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                          balanced ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        Dr ₹{td.toFixed(2)} &middot; Cr ₹{tc.toFixed(2)} ({balanced ? "Balanced" : "Unbalanced"})
+                      </span>
+                    );
+                  })()}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  <input
+                    required
+                    type="date"
+                    value={jeDate}
+                    onChange={(e) => setJeDate(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <input
+                    required
+                    value={jeNarration}
+                    onChange={(e) => setJeNarration(e.target.value)}
+                    placeholder="Narration (e.g., Received 80G donation)"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <input
+                    value={jeRef}
+                    onChange={(e) => setJeRef(e.target.value)}
+                    placeholder="Reference # (optional)"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  {jeLines.map((line, idx) => (
+                    <div key={idx} className="grid grid-cols-1 gap-2 md:grid-cols-4">
+                      <input
+                        required
+                        value={line.account_name}
+                        onChange={(e) =>
+                          setJeLines((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, account_name: e.target.value } : item))
+                          )
+                        }
+                        placeholder="Account Name"
+                        className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                      <select
+                        value={line.account_type}
+                        onChange={(e) =>
+                          setJeLines((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? { ...item, account_type: e.target.value as JournalLine["account_type"] }
+                                : item
+                            )
+                          )
+                        }
+                        className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      >
+                        <option value="ASSET">ASSET</option>
+                        <option value="LIABILITY">LIABILITY</option>
+                        <option value="INCOME">INCOME</option>
+                        <option value="EXPENSE">EXPENSE</option>
+                        <option value="CORPUS">CORPUS</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={line.debit}
+                        onChange={(e) =>
+                          setJeLines((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, debit: Number(e.target.value), credit: 0 } : item
+                            )
+                          )
+                        }
+                        placeholder="Debit (₹)"
+                        className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={line.credit}
+                        onChange={(e) =>
+                          setJeLines((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, credit: Number(e.target.value), debit: 0 } : item
+                            )
+                          )
+                        }
+                        placeholder="Credit (₹)"
+                        className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setJeLines((prev) => [
+                        ...prev,
+                        { account_name: "", account_type: "EXPENSE", debit: 0, credit: 0 },
+                      ])
+                    }
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    + Add Line
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    Post Journal Entry
+                  </button>
+                </div>
+              </form>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Voucher #</th>
+                      <th className="px-4 py-3">Date &amp; Narration</th>
+                      <th className="px-4 py-3">Ledger Lines</th>
+                      <th className="px-4 py-3">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {journalEntries.map((je) => (
+                      <tr key={je.id}>
+                        <td className="px-4 py-3 font-mono text-xs font-semibold text-indigo-700">
+                          {je.entry_number}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900">{je.narration}</div>
+                          <div className="text-xs text-slate-500">
+                            {je.entry_date} {je.reference_no ? `· Ref: ${je.reference_no}` : ""} &middot; By{" "}
+                            {je.created_by}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-700">
+                          {je.lines.map((l, idx) => (
+                            <div key={l.id || idx}>
+                              {l.account_name} ({l.account_type}):{" "}
+                              {l.debit > 0 ? `Dr ₹${l.debit.toFixed(2)}` : `Cr ₹${l.credit.toFixed(2)}`}
+                            </div>
+                          ))}
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-900">
+                          ₹{je.total_debit.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                         </td>
                       </tr>
                     ))}

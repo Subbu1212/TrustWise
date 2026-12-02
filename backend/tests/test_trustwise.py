@@ -303,3 +303,35 @@ async def test_trust_mesh_workflow(client: AsyncClient):
     assert sum_after.json()["summary"]["occupied_beds"] == 1
     assert sum_after.json()["summary"]["partially_occupied_rooms"] == 1
 
+    # 14. General Journal Entries (Double-Entry Accounting)
+    bad_je = await client.post(
+        f"/api/v1/trusts/{trust_id}/journal-entries",
+        headers=admin_headers,
+        json={
+            "entry_date": "2026-12-02",
+            "narration": "Unbalanced test",
+            "lines": [
+                {"account_name": "Bank - SBI", "account_type": "ASSET", "debit": 5000, "credit": 0},
+                {"account_name": "Donation Income", "account_type": "INCOME", "debit": 0, "credit": 4000},
+            ],
+        },
+    )
+    assert bad_je.status_code == 400
+
+    good_je = await client.post(
+        f"/api/v1/trusts/{trust_id}/journal-entries",
+        headers=admin_headers,
+        json={
+            "entry_date": "2026-12-02",
+            "narration": "Received 80G donation via NEFT",
+            "reference_no": "REC-80G-001",
+            "lines": [
+                {"account_name": "Bank - SBI", "account_type": "ASSET", "debit": 25000, "credit": 0},
+                {"account_name": "Donation Income (80G)", "account_type": "INCOME", "debit": 0, "credit": 25000},
+            ],
+        },
+    )
+    assert good_je.status_code == 201
+    assert good_je.json()["total_debit"] == 25000.0
+    assert len(good_je.json()["lines"]) == 2
+

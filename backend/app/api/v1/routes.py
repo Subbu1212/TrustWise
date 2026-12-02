@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -23,6 +24,8 @@ from app.models.trust import (
     DocumentManifest,
     DocumentReplica,
     InventoryItem,
+    JournalEntry,
+    JournalLine,
     PeerNode,
     Trust,
     TrustBill,
@@ -42,6 +45,8 @@ from app.schemas.trust import (
     DocumentManifestOut,
     InventoryItemCreate,
     InventoryItemOut,
+    JournalEntryCreate,
+    JournalEntryOut,
     LoginRequest,
     LoginResponse,
     PayrollRunIn,
@@ -886,6 +891,87 @@ async def allocate_trust_room(
     return {"superwiser_synced": synced, "result": result}
 
 
+@router.post("/trusts/{trust_id}/journal-entries", response_model=JournalEntryOut, status_code=status.HTTP_201_CREATED)
+async def create_journal_entry(
+    trust_id: str,
+    payload: JournalEntryCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> JournalEntry:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    total_debit = round(sum(line.debit for line in payload.lines), 2)
+    total_credit = round(sum(line.credit for line in payload.lines), 2)
+    if total_debit <= 0 or total_debit != total_credit:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Journal entry must balance: total debit ({total_debit}) != total credit ({total_credit})",
+        )
+
+    for line in payload.lines:
+        if (line.debit > 0 and line.credit > 0) or (line.debit == 0 and line.credit == 0):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Line '{line.account_name}' must have either a positive debit or a positive credit",
+            )
+
+    entry = JournalEntry(
+        trust_id=trust_id,
+        entry_number=f"JE-{uuid.uuid4().hex[:6].upper()}",
+        entry_date=payload.entry_date,
+        narration=payload.narration.strip(),
+        reference_no=payload.reference_no,
+        total_debit=total_debit,
+        total_credit=total_credit,
+        created_by=current_user.full_name if current_user else "Accountant",
+    )
+    db.add(entry)
+    await db.flush()
+
+    for line in payload.lines:
+        db.add(
+            JournalLine(
+                entry_id=entry.id,
+                account_name=line.account_name.strip(),
+                account_type=line.account_type,
+                debit=round(line.debit, 2),
+                credit=round(line.credit, 2),
+            )
+        )
+
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="JOURNAL_ENTRY_POSTED",
+        entity_type="JournalEntry",
+        entity_id=entry.id,
+        details=f"Posted {entry.entry_number}: {entry.narration} (₹{total_debit:.2f})",
+    )
+    await db.commit()
+
+    loaded = await db.scalar(
+        select(JournalEntry).options(selectinload(JournalEntry.lines)).where(JournalEntry.id == entry.id)
+    )
+    assert loaded is not None
+    return loaded
+
+
+@router.get("/trusts/{trust_id}/journal-entries", response_model=list[JournalEntryOut])
+async def list_journal_entries(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[JournalEntry]:
+    entries = (
+        await db.scalars(
+            select(JournalEntry)
+            .options(selectinload(JournalEntry.lines))
+            .where(JournalEntry.trust_id == trust_id)
+            .order_by(JournalEntry.created_at.desc())
+        )
+    ).all()
+    return list(entries)
+
+
 @router.get("/trusts/{trust_id}/bills", response_model=list[TrustBillOut])
 async def list_trust_bills(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBill]:
     bills = (
@@ -1166,6 +1252,87 @@ async def allocate_trust_room(
             await db.commit()
 
     return {"superwiser_synced": synced, "result": result}
+
+
+@router.post("/trusts/{trust_id}/journal-entries", response_model=JournalEntryOut, status_code=status.HTTP_201_CREATED)
+async def create_journal_entry(
+    trust_id: str,
+    payload: JournalEntryCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> JournalEntry:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    total_debit = round(sum(line.debit for line in payload.lines), 2)
+    total_credit = round(sum(line.credit for line in payload.lines), 2)
+    if total_debit <= 0 or total_debit != total_credit:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Journal entry must balance: total debit ({total_debit}) != total credit ({total_credit})",
+        )
+
+    for line in payload.lines:
+        if (line.debit > 0 and line.credit > 0) or (line.debit == 0 and line.credit == 0):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Line '{line.account_name}' must have either a positive debit or a positive credit",
+            )
+
+    entry = JournalEntry(
+        trust_id=trust_id,
+        entry_number=f"JE-{uuid.uuid4().hex[:6].upper()}",
+        entry_date=payload.entry_date,
+        narration=payload.narration.strip(),
+        reference_no=payload.reference_no,
+        total_debit=total_debit,
+        total_credit=total_credit,
+        created_by=current_user.full_name if current_user else "Accountant",
+    )
+    db.add(entry)
+    await db.flush()
+
+    for line in payload.lines:
+        db.add(
+            JournalLine(
+                entry_id=entry.id,
+                account_name=line.account_name.strip(),
+                account_type=line.account_type,
+                debit=round(line.debit, 2),
+                credit=round(line.credit, 2),
+            )
+        )
+
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="JOURNAL_ENTRY_POSTED",
+        entity_type="JournalEntry",
+        entity_id=entry.id,
+        details=f"Posted {entry.entry_number}: {entry.narration} (₹{total_debit:.2f})",
+    )
+    await db.commit()
+
+    loaded = await db.scalar(
+        select(JournalEntry).options(selectinload(JournalEntry.lines)).where(JournalEntry.id == entry.id)
+    )
+    assert loaded is not None
+    return loaded
+
+
+@router.get("/trusts/{trust_id}/journal-entries", response_model=list[JournalEntryOut])
+async def list_journal_entries(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[JournalEntry]:
+    entries = (
+        await db.scalars(
+            select(JournalEntry)
+            .options(selectinload(JournalEntry.lines))
+            .where(JournalEntry.trust_id == trust_id)
+            .order_by(JournalEntry.created_at.desc())
+        )
+    ).all()
+    return list(entries)
 
 
 @router.get("/documents", response_model=list[DocumentManifestOut])
@@ -1614,6 +1781,87 @@ async def allocate_trust_room(
     return {"superwiser_synced": synced, "result": result}
 
 
+@router.post("/trusts/{trust_id}/journal-entries", response_model=JournalEntryOut, status_code=status.HTTP_201_CREATED)
+async def create_journal_entry(
+    trust_id: str,
+    payload: JournalEntryCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> JournalEntry:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    total_debit = round(sum(line.debit for line in payload.lines), 2)
+    total_credit = round(sum(line.credit for line in payload.lines), 2)
+    if total_debit <= 0 or total_debit != total_credit:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Journal entry must balance: total debit ({total_debit}) != total credit ({total_credit})",
+        )
+
+    for line in payload.lines:
+        if (line.debit > 0 and line.credit > 0) or (line.debit == 0 and line.credit == 0):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Line '{line.account_name}' must have either a positive debit or a positive credit",
+            )
+
+    entry = JournalEntry(
+        trust_id=trust_id,
+        entry_number=f"JE-{uuid.uuid4().hex[:6].upper()}",
+        entry_date=payload.entry_date,
+        narration=payload.narration.strip(),
+        reference_no=payload.reference_no,
+        total_debit=total_debit,
+        total_credit=total_credit,
+        created_by=current_user.full_name if current_user else "Accountant",
+    )
+    db.add(entry)
+    await db.flush()
+
+    for line in payload.lines:
+        db.add(
+            JournalLine(
+                entry_id=entry.id,
+                account_name=line.account_name.strip(),
+                account_type=line.account_type,
+                debit=round(line.debit, 2),
+                credit=round(line.credit, 2),
+            )
+        )
+
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="JOURNAL_ENTRY_POSTED",
+        entity_type="JournalEntry",
+        entity_id=entry.id,
+        details=f"Posted {entry.entry_number}: {entry.narration} (₹{total_debit:.2f})",
+    )
+    await db.commit()
+
+    loaded = await db.scalar(
+        select(JournalEntry).options(selectinload(JournalEntry.lines)).where(JournalEntry.id == entry.id)
+    )
+    assert loaded is not None
+    return loaded
+
+
+@router.get("/trusts/{trust_id}/journal-entries", response_model=list[JournalEntryOut])
+async def list_journal_entries(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[JournalEntry]:
+    entries = (
+        await db.scalars(
+            select(JournalEntry)
+            .options(selectinload(JournalEntry.lines))
+            .where(JournalEntry.trust_id == trust_id)
+            .order_by(JournalEntry.created_at.desc())
+        )
+    ).all()
+    return list(entries)
+
+
 @router.get("/trusts/{trust_id}/bills", response_model=list[TrustBillOut])
 async def list_trust_bills(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[TrustBill]:
     bills = (
@@ -1894,4 +2142,85 @@ async def allocate_trust_room(
             await db.commit()
 
     return {"superwiser_synced": synced, "result": result}
+
+
+@router.post("/trusts/{trust_id}/journal-entries", response_model=JournalEntryOut, status_code=status.HTTP_201_CREATED)
+async def create_journal_entry(
+    trust_id: str,
+    payload: JournalEntryCreate,
+    current_user: TrustUser | None = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> JournalEntry:
+    trust = await db.get(Trust, trust_id)
+    if not trust:
+        raise HTTPException(status_code=404, detail="Trust not found")
+
+    total_debit = round(sum(line.debit for line in payload.lines), 2)
+    total_credit = round(sum(line.credit for line in payload.lines), 2)
+    if total_debit <= 0 or total_debit != total_credit:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Journal entry must balance: total debit ({total_debit}) != total credit ({total_credit})",
+        )
+
+    for line in payload.lines:
+        if (line.debit > 0 and line.credit > 0) or (line.debit == 0 and line.credit == 0):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Line '{line.account_name}' must have either a positive debit or a positive credit",
+            )
+
+    entry = JournalEntry(
+        trust_id=trust_id,
+        entry_number=f"JE-{uuid.uuid4().hex[:6].upper()}",
+        entry_date=payload.entry_date,
+        narration=payload.narration.strip(),
+        reference_no=payload.reference_no,
+        total_debit=total_debit,
+        total_credit=total_credit,
+        created_by=current_user.full_name if current_user else "Accountant",
+    )
+    db.add(entry)
+    await db.flush()
+
+    for line in payload.lines:
+        db.add(
+            JournalLine(
+                entry_id=entry.id,
+                account_name=line.account_name.strip(),
+                account_type=line.account_type,
+                debit=round(line.debit, 2),
+                credit=round(line.credit, 2),
+            )
+        )
+
+    await record_audit_log(
+        db=db,
+        trust_id=trust_id,
+        actor=current_user,
+        action="JOURNAL_ENTRY_POSTED",
+        entity_type="JournalEntry",
+        entity_id=entry.id,
+        details=f"Posted {entry.entry_number}: {entry.narration} (₹{total_debit:.2f})",
+    )
+    await db.commit()
+
+    loaded = await db.scalar(
+        select(JournalEntry).options(selectinload(JournalEntry.lines)).where(JournalEntry.id == entry.id)
+    )
+    assert loaded is not None
+    return loaded
+
+
+@router.get("/trusts/{trust_id}/journal-entries", response_model=list[JournalEntryOut])
+async def list_journal_entries(trust_id: str, db: AsyncSession = Depends(get_db)) -> list[JournalEntry]:
+    entries = (
+        await db.scalars(
+            select(JournalEntry)
+            .options(selectinload(JournalEntry.lines))
+            .where(JournalEntry.trust_id == trust_id)
+            .order_by(JournalEntry.created_at.desc())
+        )
+    ).all()
+    return list(entries)
 

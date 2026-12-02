@@ -242,3 +242,37 @@ class TrustRoom(Base):
     occupied_beds: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+
+class JournalEntry(Base):
+    """Double-entry General Journal voucher stored in TrustWise DB."""
+
+    __tablename__ = "journal_entries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    trust_id: Mapped[str] = mapped_column(ForeignKey("trusts.id", ondelete="CASCADE"), index=True)
+    entry_number: Mapped[str] = mapped_column(String(32))
+    entry_date: Mapped[str] = mapped_column(String(16))
+    narration: Mapped[str] = mapped_column(String(255))
+    reference_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    total_debit: Mapped[float] = mapped_column(Float)
+    total_credit: Mapped[float] = mapped_column(Float)
+    created_by: Mapped[str] = mapped_column(String(120), default="Accountant")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    lines: Mapped[list["JournalLine"]] = relationship(back_populates="entry", cascade="all, delete-orphan")
+
+
+class JournalLine(Base):
+    """Individual Debit or Credit line item belonging to a JournalEntry."""
+
+    __tablename__ = "journal_lines"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    entry_id: Mapped[str] = mapped_column(ForeignKey("journal_entries.id", ondelete="CASCADE"), index=True)
+    account_name: Mapped[str] = mapped_column(String(120))
+    account_type: Mapped[str] = mapped_column(String(32), default="EXPENSE")
+    debit: Mapped[float] = mapped_column(Float, default=0.0)
+    credit: Mapped[float] = mapped_column(Float, default=0.0)
+
+    entry: Mapped["JournalEntry"] = relationship(back_populates="lines")
+

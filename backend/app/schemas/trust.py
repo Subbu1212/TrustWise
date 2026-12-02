@@ -294,3 +294,37 @@ class RoomAllocateIn(BaseModel):
     gender: str = "Universal"
     preferred_room_type: str | None = None
 
+
+class JournalLineIn(BaseModel):
+    account_name: str = Field(..., min_length=1, max_length=120)
+    account_type: str = Field(default="EXPENSE", pattern="^(ASSET|LIABILITY|INCOME|EXPENSE|CORPUS)$")
+    debit: float = Field(default=0.0, ge=0)
+    credit: float = Field(default=0.0, ge=0)
+
+
+class JournalLineOut(JournalLineIn):
+    id: str
+    model_config = ConfigDict(from_attributes=True)
+
+
+class JournalEntryCreate(BaseModel):
+    entry_date: str = Field(..., min_length=8, max_length=16)
+    narration: str = Field(..., min_length=2, max_length=255)
+    reference_no: str | None = None
+    lines: list[JournalLineIn] = Field(..., min_length=2)
+
+
+class JournalEntryOut(BaseModel):
+    id: str
+    trust_id: str
+    entry_number: str
+    entry_date: str
+    narration: str
+    reference_no: str | None = None
+    total_debit: float
+    total_credit: float
+    created_by: str
+    created_at: datetime
+    lines: list[JournalLineOut]
+    model_config = ConfigDict(from_attributes=True)
+

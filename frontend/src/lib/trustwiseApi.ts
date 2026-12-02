@@ -217,6 +217,28 @@ export interface RoomOccupancySummary {
   buildings: BuildingOccupancyDetail[];
 }
 
+export interface JournalLine {
+  id?: string;
+  account_name: string;
+  account_type: "ASSET" | "LIABILITY" | "INCOME" | "EXPENSE" | "CORPUS";
+  debit: number;
+  credit: number;
+}
+
+export interface JournalEntry {
+  id: string;
+  trust_id: string;
+  entry_number: string;
+  entry_date: string;
+  narration: string;
+  reference_no?: string | null;
+  total_debit: number;
+  total_credit: number;
+  created_by: string;
+  created_at: string;
+  lines: JournalLine[];
+}
+
 function authHeaders(token: string, extra?: Record<string, string>): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
@@ -558,5 +580,25 @@ export async function allocateRoom(
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw await parseError(res, "Failed to allocate room");
+  return res.json();
+}
+
+export async function fetchJournalEntries(trustId: string): Promise<JournalEntry[]> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/journal-entries`);
+  if (!res.ok) throw await parseError(res, "Failed to load journal entries");
+  return res.json();
+}
+
+export async function createJournalEntry(
+  token: string,
+  trustId: string,
+  payload: { entry_date: string; narration: string; reference_no?: string; lines: JournalLine[] }
+): Promise<JournalEntry> {
+  const res = await fetch(`${API_BASE}/trusts/${encodeURIComponent(trustId)}/journal-entries`, {
+    method: "POST",
+    headers: authHeaders(token, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await parseError(res, "Failed to post journal entry");
   return res.json();
 }
